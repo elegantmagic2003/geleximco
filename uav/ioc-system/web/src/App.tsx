@@ -24,6 +24,7 @@ import type {
 } from "./types";
 import MissionPlanner from "./MissionPlanner";
 import MissionExecutionManager from "./MissionExecutionManager";
+import LiveMonitor from "./LiveMonitor";
 import "./styles.css";
 
 type Selection = { kind: "vehicle" | "dock"; id: string };
@@ -95,7 +96,7 @@ function DefinitionList({ rows }: { rows: Array<[string, string | number]> }) {
 }
 
 export default function App() {
-  const [activeView, setActiveView] = useState<"devices" | "missions" | "executions">("devices");
+  const [activeView, setActiveView] = useState<"devices" | "missions" | "executions" | "monitor">("devices");
   const [vehicles, setVehicles] = useState<VehicleSummary[]>([]);
   const [docks, setDocks] = useState<DockSummary[]>([]);
   const [vehicleTelemetry, setVehicleTelemetry] = useState<Record<string, VehicleTelemetry>>({});
@@ -290,7 +291,8 @@ export default function App() {
         </div>
         <nav className="app-navigation" aria-label="Điều hướng chính">
           <button className={activeView === "devices" ? "active" : ""} onClick={() => setActiveView("devices")}>Thiết bị</button>
-          <button className={activeView === "missions" ? "active" : ""} onClick={() => setActiveView("missions")}>Mission Planner</button>
+          <button className={activeView === "monitor" ? "active" : ""} onClick={() => setActiveView("monitor")}>Live Monitor</button>
+          <button className={activeView === "missions" ? "active" : ""} onClick={() => setActiveView("missions")}>GIS & Planner</button>
           <button className={activeView === "executions" ? "active" : ""} onClick={() => setActiveView("executions")}>Mission Executions</button>
         </nav>
         <div className="system-status">
@@ -404,9 +406,11 @@ export default function App() {
           )}
         </section>
       </section>
-      </> : activeView === "missions"
-        ? <MissionPlanner vehicles={vehicles} docks={docks} />
-        : <MissionExecutionManager vehicles={vehicles} />}
+      </> : activeView === "monitor"
+        ? <LiveMonitor vehicles={vehicles} vehicleTelemetry={vehicleTelemetry} />
+        : activeView === "missions"
+          ? <MissionPlanner vehicles={vehicles} docks={docks} vehicleTelemetry={vehicleTelemetry} />
+          : <MissionExecutionManager vehicles={vehicles} />}
     </main>
   );
 }

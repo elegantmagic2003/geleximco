@@ -259,7 +259,7 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
             ?? throw new KeyNotFoundException($"Vehicle '{mission.VehicleId}' was not found.");
         if (mission.Status != MissionDefinitionStatus.Active)
         {
-            throw new ArgumentException("Only the active patrol route can be started.");
+            throw new ArgumentException("Only an active mission definition can be started.");
         }
 
         if (!vehicle.Online || vehicle.FlightState is not (

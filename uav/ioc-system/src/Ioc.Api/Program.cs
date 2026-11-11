@@ -22,6 +22,7 @@ builder.Services.AddCors(options =>
 });
 
 builder.Services.AddSingleton<IMissionExecutionService, InMemoryMissionExecutionService>();
+builder.Services.AddSingleton<ITrafficAlertService, InMemoryTrafficAlertService>();
 builder.Services.AddSingleton<SimulatedUaGateway>();
 builder.Services.AddSingleton<IUaGateway>(provider => provider.GetRequiredService<SimulatedUaGateway>());
 builder.Services.AddHostedService(provider => provider.GetRequiredService<SimulatedUaGateway>());
@@ -80,6 +81,70 @@ app.MapGet("/api/vehicles/{vehicleId}/commands/available", (string vehicleId, IU
 
 app.MapGet("/api/commands", (string? vehicleId, IUaGateway gateway) =>
     Results.Ok(gateway.GetCommands(vehicleId)));
+
+app.MapGet("/api/traffic-alerts", (
+    TrafficAlertStatus? status,
+    TrafficAlertType? type,
+    AlertSeverity? severity,
+    ITrafficAlertService alerts) =>
+    Results.Ok(alerts.GetAlerts(status, type, severity)));
+
+app.MapGet("/api/traffic-alerts/{alertId:guid}", (
+    Guid alertId,
+    ITrafficAlertService alerts) =>
+{
+    var alert = alerts.GetAlert(alertId);
+    return alert is null ? Results.NotFound() : Results.Ok(alert);
+});
+
+app.MapPost("/api/traffic-alerts", (
+    SaveTrafficAlertRequest request,
+    ITrafficAlertService alerts) =>
+{
+    try
+    {
+        var alert = alerts.Create(request);
+        return Results.Created($"/api/traffic-alerts/{alert.Id}", alert);
+    }
+    catch (TrafficAlertValidationException exception)
+    {
+        return Results.BadRequest(new { errors = exception.Errors });
+    }
+});
+
+app.MapPut("/api/traffic-alerts/{alertId:guid}", (
+    Guid alertId,
+    SaveTrafficAlertRequest request,
+    ITrafficAlertService alerts) =>
+{
+    try
+    {
+        return Results.Ok(alerts.Update(alertId, request));
+    }
+    catch (KeyNotFoundException exception)
+    {
+        return Results.NotFound(new { error = exception.Message });
+    }
+    catch (TrafficAlertValidationException exception)
+    {
+        return Results.BadRequest(new { errors = exception.Errors });
+    }
+});
+
+app.MapPatch("/api/traffic-alerts/{alertId:guid}/status", (
+    Guid alertId,
+    ChangeTrafficAlertStatusRequest request,
+    ITrafficAlertService alerts) =>
+{
+    try
+    {
+        return Results.Ok(alerts.ChangeStatus(alertId, request.Status));
+    }
+    catch (KeyNotFoundException exception)
+    {
+        return Results.NotFound(new { error = exception.Message });
+    }
+});
 
 app.MapGet("/api/missions", (string? vehicleId, IMissionService missions) =>
     Results.Ok(missions.GetMissions(vehicleId)));
@@ -178,7 +243,7 @@ app.MapPost("/api/vehicles/{vehicleId}/missions/start", async (
     var mission = missions.GetActiveMission(vehicleId);
     if (mission is null)
     {
-        return Results.BadRequest(new { error = $"Vehicle '{vehicleId}' has no active patrol route." });
+        return Results.BadRequest(new { error = $"Vehicle '{vehicleId}' has no active mission definition." });
     }
 
     MissionExecution? execution = null;

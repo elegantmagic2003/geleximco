@@ -230,6 +230,69 @@ export interface StartMissionResult {
   command: VehicleCommand;
 }
 
+export type TrafficAlertType =
+  | "Unknown"
+  | "Accident"
+  | "Congestion"
+  | "StoppedVehicle"
+  | "WrongWayVehicle"
+  | "Obstacle"
+  | "LostCargo"
+  | "FireOrSmoke"
+  | "Pedestrian"
+  | "RoadDamage"
+  | "WeatherHazard"
+  | "Other";
+
+export type AlertSeverity = "Low" | "Medium" | "High" | "Critical";
+
+export type TrafficAlertStatus =
+  | "New"
+  | "Acknowledged"
+  | "Investigating"
+  | "Resolved"
+  | "Dismissed";
+
+export type AlertSourceType = "Manual" | "FixedCamera" | "Uav" | "ExternalSystem" | "EdgeAi";
+
+export interface TrafficAlert {
+  id: string;
+  code: string;
+  title: string;
+  description?: string;
+  type: TrafficAlertType;
+  severity: AlertSeverity;
+  status: TrafficAlertStatus;
+  latitude: number;
+  longitude: number;
+  roadSegment?: string;
+  direction?: string;
+  lane?: string;
+  kilometerMarker?: string;
+  sourceType: AlertSourceType;
+  sourceId?: string;
+  detectedAt: string;
+  createdAt: string;
+  updatedAt: string;
+  resolvedAt?: string;
+}
+
+export interface SaveTrafficAlertRequest {
+  title: string;
+  description?: string;
+  type: TrafficAlertType;
+  severity: AlertSeverity;
+  latitude: number;
+  longitude: number;
+  roadSegment?: string;
+  direction?: string;
+  lane?: string;
+  kilometerMarker?: string;
+  sourceType: AlertSourceType;
+  sourceId?: string;
+  detectedAt: string;
+}
+
 export interface MissionValidationResult {
   isValid: boolean;
   errors: string[];

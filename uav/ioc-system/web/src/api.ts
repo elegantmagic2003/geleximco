@@ -7,6 +7,11 @@ import type {
   MissionValidationResult,
   SaveMissionDefinitionRequest,
   StartMissionResult,
+  SaveTrafficAlertRequest,
+  TrafficAlert,
+  TrafficAlertStatus,
+  TrafficAlertType,
+  AlertSeverity,
   VehicleCommand,
   VehicleSummary,
   VehicleTelemetry,
@@ -119,5 +124,48 @@ export async function startMission(vehicleId: string): Promise<StartMissionResul
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ idempotencyKey: `${vehicleId}-start-mission-${crypto.randomUUID()}` }),
+  }));
+}
+
+export async function getTrafficAlerts(filters?: {
+  status?: TrafficAlertStatus;
+  type?: TrafficAlertType;
+  severity?: AlertSeverity;
+}): Promise<TrafficAlert[]> {
+  const query = new URLSearchParams();
+  if (filters?.status) query.set("status", filters.status);
+  if (filters?.type) query.set("type", filters.type);
+  if (filters?.severity) query.set("severity", filters.severity);
+  const suffix = query.size > 0 ? `?${query.toString()}` : "";
+  return readJson(await fetch(`/api/traffic-alerts${suffix}`));
+}
+
+export async function createTrafficAlert(request: SaveTrafficAlertRequest): Promise<TrafficAlert> {
+  return readJson(await fetch("/api/traffic-alerts", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(request),
+  }));
+}
+
+export async function updateTrafficAlert(
+  alertId: string,
+  request: SaveTrafficAlertRequest,
+): Promise<TrafficAlert> {
+  return readJson(await fetch(`/api/traffic-alerts/${encodeURIComponent(alertId)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(request),
+  }));
+}
+
+export async function changeTrafficAlertStatus(
+  alertId: string,
+  status: TrafficAlertStatus,
+): Promise<TrafficAlert> {
+  return readJson(await fetch(`/api/traffic-alerts/${encodeURIComponent(alertId)}/status`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ status }),
   }));
 }

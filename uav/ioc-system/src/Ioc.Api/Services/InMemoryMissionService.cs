@@ -56,9 +56,12 @@ public sealed class InMemoryMissionService : IMissionService
             errors.Add("The vehicle Home Dock was not found.");
         }
 
-        if (request.Waypoints.Count < 2)
+        var minimumWaypointCount = request.Type == MissionType.Patrol ? 2 : 1;
+        if (request.Waypoints.Count < minimumWaypointCount)
         {
-            errors.Add("A patrol mission requires at least two waypoints.");
+            errors.Add(request.Type == MissionType.Patrol
+                ? "A patrol mission requires at least two waypoints."
+                : "An inspection mission requires at least one waypoint.");
         }
         else if (request.Waypoints.Count > MaximumWaypointCount)
         {

@@ -65,6 +65,11 @@ Frontend mặc định chạy tại `http://localhost:5173` và proxy `/api`, `/
 - `GET /api/docks/{dockId}`
 - `GET /api/docks/{dockId}/telemetry`
 - `GET /api/commands?vehicleId={vehicleId}`
+- `GET /api/traffic-alerts?status={status}&type={type}&severity={severity}`
+- `GET /api/traffic-alerts/{alertId}`
+- `POST /api/traffic-alerts`
+- `PUT /api/traffic-alerts/{alertId}`
+- `PATCH /api/traffic-alerts/{alertId}/status`
 - `GET /api/missions?vehicleId={vehicleId}`
 - `GET /api/missions/{missionId}`
 - `POST /api/missions/validate`
@@ -97,7 +102,9 @@ Tab `Mission Executions` hiển thị các lần bay đang hoạt động và l�
 
 ## Mission Planner
 
-Chọn tab `Mission Planner`, chọn UAV rồi bật chế độ `Thêm waypoint` và nhấn lên bản đồ. Tuyến hiển thị là vòng khép kín:
+Chọn tab `GIS & Planner`, chọn UAV rồi bật chế độ `Waypoint` và nhấn lên bản đồ. Tuyến hiển thị là vòng khép kín:
+
+Màn hình này đồng thời là GIS Operations Map, hiển thị vị trí realtime của UAV, toàn bộ Dock và các `TrafficAlert`. Người vận hành có thể bật/tắt từng layer, chọn marker cảnh báo để xem thông tin và dùng `Tạo tuyến kiểm tra` để khởi tạo một mission `ManualInspection` tại vị trí cảnh báo. Cảnh báo và mission vẫn độc lập, không lưu quan hệ trực tiếp.
 
 ```text
 Home Dock → Waypoint 1 → ... → Waypoint N → Home Dock
