@@ -1,0 +1,114 @@
+# IOC Device Operations MVP
+
+Phần mềm thử nghiệm để quản lý đội UAV và Dock tại IOC. Dự án đang dùng simulator nội bộ; chưa tích hợp API, SDK, telemetry hay video stream thật của United Aircraft.
+
+> Đây là khung tham khảo trong khi chưa có specification/ICD chính thức từ UA. Các model, trạng thái và quy tắc lệnh hiện tại không được xem là hợp đồng tích hợp thật.
+
+## Phạm vi hiện tại
+
+- Hiển thị danh sách nhiều UAV và Dock từ API, không hardcode thiết bị trên frontend.
+- Tìm và chọn từng thiết bị làm ngữ cảnh làm việc.
+- Theo dõi sức khỏe, online/offline, telemetry và thông tin định danh.
+- Quản lý quan hệ cố định một UAV–một Home Dock.
+- Hiển thị lệnh phù hợp với trạng thái UAV; backend kiểm tra lại trước khi nhận lệnh.
+- Theo dõi riêng trạng thái command và trạng thái vật lý của UAV.
+- Nhận telemetry và command event realtime qua SignalR.
+- Thiết kế tuyến tuần tra trên bản đồ MapLibre bằng waypoint.
+- Cấu hình độ cao, tốc độ và thời gian giữ tại từng waypoint.
+- Lưu và chỉnh sửa mission draft có version, validation và ước lượng quãng đường/thời gian.
+
+Phần giám sát giao thông, video wall, AI tracking phương tiện và traffic analytics là một dịch vụ khác, không nằm trong ứng dụng này.
+
+## Giả định vận hành hiện tại
+
+- Không có khái niệm trạm trung chuyển hoặc bay chuyển tiếp giữa các Dock.
+- Mỗi UAV có đúng một `HomeDockId`; mỗi Dock ghép cặp với đúng một UAV.
+- Mission bắt đầu tại Home Dock, đi qua danh sách waypoint và kết thúc bằng việc quay về chính Home Dock đó.
+- `RTH` luôn có nghĩa là quay về Home Dock của UAV.
+- Sau khi hoàn thành waypoint cuối, hệ thống UA/autopilot dự kiến tự kích hoạt quá trình quay về. IOC chỉ theo dõi event và trạng thái thực tế do UA trả về.
+
+## Cấu trúc
+
+```text
+ioc-system/
+├── src/Ioc.Api/       ASP.NET Core API, SignalR và UA simulator
+└── web/               React + TypeScript Device Operations dashboard
+```
+
+## Chạy backend
+
+```powershell
+dotnet run --project src/Ioc.Api
+```
+
+Backend mặc định chạy tại `http://localhost:5080`.
+
+## Chạy frontend
+
+```powershell
+cd web
+npm install
+npm run dev
+```
+
+Frontend mặc định chạy tại `http://localhost:5173` và proxy `/api`, `/hubs` sang backend.
+
+## API hiện có
+
+- `GET /api/health`
+- `GET /api/vehicles`
+- `GET /api/vehicles/{vehicleId}`
+- `GET /api/vehicles/{vehicleId}/telemetry`
+- `GET /api/vehicles/{vehicleId}/commands/available`
+- `POST /api/vehicles/{vehicleId}/commands`
+- `GET /api/docks`
+- `GET /api/docks/{dockId}`
+- `GET /api/docks/{dockId}/telemetry`
+- `GET /api/commands?vehicleId={vehicleId}`
+- `GET /api/missions?vehicleId={vehicleId}`
+- `GET /api/missions/{missionId}`
+- `POST /api/missions/validate`
+- `POST /api/missions`
+- `PUT /api/missions/{missionId}`
+- `POST /api/missions/{missionId}/set-active`
+- `GET /api/vehicles/{vehicleId}/active-mission`
+- `POST /api/vehicles/{vehicleId}/missions/start`
+- `GET /api/mission-executions?vehicleId={vehicleId}`
+- `GET /api/mission-executions/{executionId}`
+- `GET /api/vehicles/{vehicleId}/active-mission-execution`
+- SignalR hub: `/hubs/telemetry`
+
+Ví dụ gửi lệnh:
+
+```json
+{
+  "type": "HOLD",
+  "idempotencyKey": "q20n-02-hold-001"
+}
+```
+
+HTTP `202 Accepted` chỉ xác nhận IOC đã tiếp nhận yêu cầu. UI cập nhật trạng thái lệnh từ `commandStatusChanged` và cập nhật trạng thái thiết bị từ `telemetryUpdated`; không suy ra UAV đã hoàn thành thao tác chỉ từ HTTP status.
+
+## Mission Definition và Mission Execution
+
+`MissionDefinition` là tuyến bay được thiết kế và quản lý phiên bản. `MissionExecution` là một lần UAV thực hiện đúng snapshot waypoint của một phiên bản tuyến. Một definition có thể sinh nhiều execution; thay đổi definition sau này không làm thay đổi lịch sử lần bay cũ.
+
+Tab `Mission Executions` hiển thị các lần bay đang hoạt động và lịch sử, bao gồm UAV, loại nhiệm vụ, trạng thái, waypoint hiện tại, tiến độ, thời gian và thông tin lỗi. Dữ liệu demo hiện được giữ trong bộ nhớ và sẽ được chuyển sang database khi triển khai persistence.
+
+## Mission Planner
+
+Chọn tab `Mission Planner`, chọn UAV rồi bật chế độ `Thêm waypoint` và nhấn lên bản đồ. Tuyến hiển thị là vòng khép kín:
+
+```text
+Home Dock → Waypoint 1 → ... → Waypoint N → Home Dock
+```
+
+Map đang dùng raster tile OpenStreetMap cho môi trường phát triển và cần Internet để tải nền bản đồ. Trước khi triển khai IOC thật cần chọn tile provider hoặc hạ tầng bản đồ nội bộ phù hợp với giấy phép, tải và yêu cầu mạng.
+
+Mission Planner không bắt đầu chuyến bay. Người lập tuyến lưu draft rồi chọn `Set tuyến cố định`; mỗi UAV chỉ có một tuyến `Active`, tuyến active trước đó tự chuyển thành `Inactive`.
+
+Nút `Start Mission` nằm trong Device Operations của UAV. Simulator lấy tuyến `Active`, bay lần lượt qua waypoint rồi tự quay về Home Dock. `TAKEOFF` độc lập vẫn được giữ cho mục đích kiểm thử hoặc vận hành thủ công sau này.
+
+## Điểm thay thế khi có tài liệu UA
+
+`IUaGateway` là ranh giới tích hợp. Khi nhận API/SDK/ICD thật, thay `SimulatedUaGateway` bằng adapter UA nhưng giữ nguyên domain/API của Device Operations nếu có thể.

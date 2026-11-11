@@ -1,0 +1,26 @@
+using Ioc.Api.Domain;
+
+namespace Ioc.Api.Services;
+
+public interface IUaGateway
+{
+    IReadOnlyCollection<VehicleSummary> GetVehicles();
+    VehicleSummary? GetVehicle(string vehicleId);
+    VehicleTelemetry? GetTelemetry(string vehicleId);
+    IReadOnlyCollection<DockSummary> GetDocks();
+    DockSummary? GetDock(string dockId);
+    DockTelemetry? GetDockTelemetry(string dockId);
+    IReadOnlyCollection<AvailableCommand> GetAvailableCommands(string vehicleId);
+    IReadOnlyCollection<VehicleCommand> GetCommands(string? vehicleId = null);
+    Task<VehicleCommand> SendCommandAsync(
+        string vehicleId,
+        string commandType,
+        string? idempotencyKey,
+        CancellationToken cancellationToken);
+    Task<VehicleCommand> StartMissionAsync(
+        MissionDefinition mission,
+        Guid missionExecutionId,
+        string? idempotencyKey,
+        CancellationToken cancellationToken);
+}
+

@@ -1,0 +1,835 @@
+using System.Collections.Concurrent;
+using Ioc.Api.Domain;
+using Ioc.Api.Hubs;
+using Microsoft.AspNetCore.SignalR;
+
+namespace Ioc.Api.Services;
+
+public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
+{
+    private sealed record DeviceMetadata(
+        string DisplayName,
+        string Model,
+        string SerialNumber,
+        string FirmwareVersion,
+        bool Online);
+
+    private readonly IHubContext<TelemetryHub> _hub;
+    private readonly IMissionExecutionService _missionExecutions;
+    private readonly ConcurrentDictionary<string, VehicleTelemetry> _vehicleTelemetry =
+        new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, DockTelemetry> _dockTelemetry =
+        new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<Guid, VehicleCommand> _commands = new();
+    private readonly ConcurrentDictionary<string, Guid> _idempotencyIndex =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    private readonly IReadOnlyDictionary<string, (double Latitude, double Longitude)> _dockPositions =
+        new Dictionary<string, (double Latitude, double Longitude)>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Q20-DOCK-01"] = (20.99120, 105.86140),
+            ["Q20-DOCK-02"] = (20.99450, 105.86600),
+            ["Q20-DOCK-03"] = (20.98831, 105.85472),
+            ["Q20-DOCK-04"] = (20.98390, 105.84810)
+        };
+
+    private readonly IReadOnlyDictionary<string, DeviceMetadata> _vehicles =
+        new Dictionary<string, DeviceMetadata>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Q20N-01"] = new("Q20N Alpha", "United Aircraft Q20N", "Q20N-GX-0001", "2.4.1-sim", true),
+            ["Q20N-02"] = new("Q20N Bravo", "United Aircraft Q20N", "Q20N-GX-0002", "2.4.1-sim", true),
+            ["Q20N-03"] = new("Q20N Charlie", "United Aircraft Q20N", "Q20N-GX-0003", "2.3.8-sim", true),
+            ["Q20N-04"] = new("Q20N Delta", "United Aircraft Q20N", "Q20N-GX-0004", "2.3.8-sim", false)
+        };
+
+    private readonly IReadOnlyDictionary<string, DeviceMetadata> _docks =
+        new Dictionary<string, DeviceMetadata>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Q20-DOCK-01"] = new("Dock North", "United Aircraft Q20 Dock", "DOCK-GX-0001", "1.9.0-sim", true),
+            ["Q20-DOCK-02"] = new("Dock East", "United Aircraft Q20 Dock", "DOCK-GX-0002", "1.9.0-sim", true),
+            ["Q20-DOCK-03"] = new("Dock South", "United Aircraft Q20 Dock", "DOCK-GX-0003", "1.9.0-sim", true),
+            ["Q20-DOCK-04"] = new("Dock Maintenance", "United Aircraft Q20 Dock", "DOCK-GX-0004", "1.8.4-sim", false)
+        };
+
+    public SimulatedUaGateway(
+        IHubContext<TelemetryHub> hub,
+        IMissionExecutionService missionExecutions)
+    {
+        _hub = hub;
+        _missionExecutions = missionExecutions;
+        var now = DateTimeOffset.UtcNow;
+
+        _vehicleTelemetry["Q20N-01"] = CreateVehicleTelemetry(
+            "Q20N-01", now, VehicleFlightState.Docked, false, false,
+            20.99120, 105.86140, 0, 0, 42, 96, "FIXED", 19, 94, "Q20-DOCK-01");
+        _vehicleTelemetry["Q20N-02"] = CreateVehicleTelemetry(
+            "Q20N-02", now, VehicleFlightState.Mission, true, true,
+            20.99784, 105.87012, 82, 13.6, 68, 67, "FIXED", 18, 88, "Q20-DOCK-02");
+        _vehicleTelemetry["Q20N-03"] = CreateVehicleTelemetry(
+            "Q20N-03", now, VehicleFlightState.Charging, false, false,
+            20.98831, 105.85472, 0, 0, 315, 41, "FIXED", 17, 86, "Q20-DOCK-03");
+        _vehicleTelemetry["Q20N-04"] = CreateVehicleTelemetry(
+            "Q20N-04", now.AddMinutes(-18), VehicleFlightState.Fault, false, false,
+            20.98390, 105.84810, 0, 0, 0, 12, "NONE", 0, 0, "Q20-DOCK-04");
+
+        _dockTelemetry["Q20-DOCK-01"] = CreateDockTelemetry(
+            "Q20-DOCK-01", now, DockOperationalState.ReadyForTakeoff,
+            DockDoorState.Closed, DockChargingState.Completed,
+            24.5, 58, 2.1, false, "Q20N-01");
+        _dockTelemetry["Q20-DOCK-02"] = CreateDockTelemetry(
+            "Q20-DOCK-02", now, DockOperationalState.WaitingForReturn,
+            DockDoorState.Closed, DockChargingState.Idle,
+            25.2, 61, 3.4, false, null);
+        _dockTelemetry["Q20-DOCK-03"] = CreateDockTelemetry(
+            "Q20-DOCK-03", now, DockOperationalState.Charging,
+            DockDoorState.Closed, DockChargingState.Charging,
+            25.0, 60, 2.8, false, "Q20N-03");
+        _dockTelemetry["Q20-DOCK-04"] = CreateDockTelemetry(
+            "Q20-DOCK-04", now.AddMinutes(-18), DockOperationalState.Fault,
+            DockDoorState.Jammed, DockChargingState.Fault,
+            31.8, 72, 0, false, "Q20N-04");
+    }
+
+    public IReadOnlyCollection<VehicleSummary> GetVehicles() =>
+        _vehicles.Keys
+            .Select(GetVehicle)
+            .Where(vehicle => vehicle is not null)
+            .Cast<VehicleSummary>()
+            .OrderBy(vehicle => vehicle.Id)
+            .ToArray();
+
+    public VehicleSummary? GetVehicle(string vehicleId)
+    {
+        if (!_vehicles.TryGetValue(vehicleId, out var metadata) ||
+            !_vehicleTelemetry.TryGetValue(vehicleId, out var telemetry))
+        {
+            return null;
+        }
+
+        return new VehicleSummary(
+            vehicleId,
+            metadata.DisplayName,
+            metadata.Model,
+            metadata.SerialNumber,
+            metadata.FirmwareVersion,
+            metadata.Online,
+            GetVehicleHealth(metadata.Online, telemetry),
+            GetVehicleAvailability(metadata.Online, telemetry),
+            telemetry.FlightState,
+            telemetry.BatteryPercent,
+            telemetry.LinkQualityPercent,
+            telemetry.Timestamp,
+            telemetry.HomeDockId);
+    }
+
+    public VehicleTelemetry? GetTelemetry(string vehicleId) =>
+        _vehicleTelemetry.GetValueOrDefault(vehicleId);
+
+    public IReadOnlyCollection<DockSummary> GetDocks() =>
+        _docks.Keys
+            .Select(GetDock)
+            .Where(dock => dock is not null)
+            .Cast<DockSummary>()
+            .OrderBy(dock => dock.Id)
+            .ToArray();
+
+    public DockSummary? GetDock(string dockId)
+    {
+        if (!_docks.TryGetValue(dockId, out var metadata) ||
+            !_dockTelemetry.TryGetValue(dockId, out var telemetry) ||
+            !_dockPositions.TryGetValue(dockId, out var position))
+        {
+            return null;
+        }
+
+        return new DockSummary(
+            dockId,
+            metadata.DisplayName,
+            metadata.Model,
+            metadata.SerialNumber,
+            metadata.FirmwareVersion,
+            metadata.Online,
+            GetDockHealth(metadata.Online, telemetry),
+            telemetry.State,
+            telemetry.Timestamp,
+            position.Latitude,
+            position.Longitude,
+            GetPairedVehicleId(dockId),
+            telemetry.OccupiedVehicleId);
+    }
+
+    public DockTelemetry? GetDockTelemetry(string dockId) =>
+        _dockTelemetry.GetValueOrDefault(dockId);
+
+    public IReadOnlyCollection<AvailableCommand> GetAvailableCommands(string vehicleId)
+    {
+        var vehicle = GetVehicle(vehicleId)
+            ?? throw new KeyNotFoundException($"Vehicle '{vehicleId}' was not found.");
+
+        if (!vehicle.Online)
+        {
+            return [];
+        }
+
+        return vehicle.FlightState switch
+        {
+            VehicleFlightState.Docked =>
+                [new("TAKEOFF", "Cất cánh", true)],
+            VehicleFlightState.Standby =>
+                [new("TAKEOFF", "Cất cánh", true)],
+            VehicleFlightState.Charging =>
+                [new("TAKEOFF", "Cất cánh", true)],
+            VehicleFlightState.Armed =>
+                [new("TAKEOFF", "Cất cánh", true), new("LAND", "Hạ cánh", true)],
+            VehicleFlightState.TakingOff =>
+                [new("LAND", "Hạ cánh", true)],
+            VehicleFlightState.Mission =>
+                [new("HOLD", "Giữ vị trí", false), new("RTH", "Về Dock", true), new("LAND", "Hạ cánh", true)],
+            VehicleFlightState.Holding =>
+                [new("RTH", "Về Dock", true), new("LAND", "Hạ cánh", true)],
+            VehicleFlightState.Returning =>
+                [new("HOLD", "Giữ vị trí", false), new("LAND", "Hạ cánh", true)],
+            _ => []
+        };
+    }
+
+    public IReadOnlyCollection<VehicleCommand> GetCommands(string? vehicleId = null) =>
+        _commands.Values
+            .Where(command => vehicleId is null || command.VehicleId.Equals(vehicleId, StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(command => command.CreatedAt)
+            .Take(50)
+            .ToArray();
+
+    public async Task<VehicleCommand> SendCommandAsync(
+        string vehicleId,
+        string commandType,
+        string? idempotencyKey,
+        CancellationToken cancellationToken)
+    {
+        if (GetVehicle(vehicleId) is null)
+        {
+            throw new KeyNotFoundException($"Vehicle '{vehicleId}' was not found.");
+        }
+
+        var normalizedType = commandType.Trim().ToUpperInvariant();
+        if (!GetAvailableCommands(vehicleId).Any(command => command.Type == normalizedType))
+        {
+            var state = GetTelemetry(vehicleId)?.FlightState.ToString() ?? "Unknown";
+            throw new ArgumentException($"Command '{normalizedType}' is not allowed while {vehicleId} is in state '{state}'.");
+        }
+
+        var key = string.IsNullOrWhiteSpace(idempotencyKey)
+            ? Guid.NewGuid().ToString("N")
+            : idempotencyKey.Trim();
+        var scopedKey = $"{vehicleId}:{key}";
+
+        if (_idempotencyIndex.TryGetValue(scopedKey, out var existingId) &&
+            _commands.TryGetValue(existingId, out var existingCommand))
+        {
+            return existingCommand;
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        var command = new VehicleCommand(
+            Guid.NewGuid(),
+            vehicleId,
+            normalizedType,
+            key,
+            CommandStatus.Accepted,
+            null,
+            "IOC simulator accepted the command request.",
+            now,
+            now);
+
+        _commands[command.Id] = command;
+        _idempotencyIndex[scopedKey] = command.Id;
+        await PublishCommandAsync(command, cancellationToken);
+
+        _ = ExecuteCommandAsync(command, CancellationToken.None);
+        return command;
+    }
+
+    public async Task<VehicleCommand> StartMissionAsync(
+        MissionDefinition mission,
+        Guid missionExecutionId,
+        string? idempotencyKey,
+        CancellationToken cancellationToken)
+    {
+        var vehicle = GetVehicle(mission.VehicleId)
+            ?? throw new KeyNotFoundException($"Vehicle '{mission.VehicleId}' was not found.");
+        if (mission.Status != MissionDefinitionStatus.Active)
+        {
+            throw new ArgumentException("Only the active patrol route can be started.");
+        }
+
+        if (!vehicle.Online || vehicle.FlightState is not (
+                VehicleFlightState.Docked or
+                VehicleFlightState.Charging or
+                VehicleFlightState.Standby))
+        {
+            throw new ArgumentException(
+                $"Mission cannot start while {vehicle.Id} is in state '{vehicle.FlightState}'.");
+        }
+
+        var key = string.IsNullOrWhiteSpace(idempotencyKey)
+            ? Guid.NewGuid().ToString("N")
+            : idempotencyKey.Trim();
+        var scopedKey = $"{vehicle.Id}:{key}";
+        if (_idempotencyIndex.TryGetValue(scopedKey, out var existingId) &&
+            _commands.TryGetValue(existingId, out var existingCommand))
+        {
+            return existingCommand;
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        var command = new VehicleCommand(
+            Guid.NewGuid(),
+            vehicle.Id,
+            "START_MISSION",
+            key,
+            CommandStatus.Accepted,
+            missionExecutionId,
+            $"Simulator accepted active route '{mission.Name}' v{mission.Version}.",
+            now,
+            now);
+        _commands[command.Id] = command;
+        _idempotencyIndex[scopedKey] = command.Id;
+        await PublishCommandAsync(command, cancellationToken);
+        _ = ExecuteMissionAsync(command, mission, CancellationToken.None);
+        return command;
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+        while (await timer.WaitForNextTickAsync(stoppingToken))
+        {
+            foreach (var (vehicleId, metadata) in _vehicles)
+            {
+                if (!metadata.Online || !_vehicleTelemetry.TryGetValue(vehicleId, out var current))
+                {
+                    continue;
+                }
+
+                var batteryChange = current.InAir ? -0.08 : current.FlightState == VehicleFlightState.Charging ? 0.12 : -0.01;
+                var headingRadians = current.HeadingDegrees * Math.PI / 180;
+                var updated = current with
+                {
+                    Timestamp = DateTimeOffset.UtcNow,
+                    Latitude = current.InAir ? current.Latitude + Math.Cos(headingRadians) * 0.000015 : current.Latitude,
+                    Longitude = current.InAir ? current.Longitude + Math.Sin(headingRadians) * 0.000015 : current.Longitude,
+                    BatteryPercent = Math.Clamp(current.BatteryPercent + batteryChange, 0, 100),
+                    RemainingFlightTimeSeconds = current.InAir
+                        ? Math.Max(0, (int)(current.BatteryPercent * 12))
+                        : current.RemainingFlightTimeSeconds,
+                    LinkQualityPercent = Math.Clamp(current.LinkQualityPercent + Random.Shared.Next(-2, 3), 45, 99),
+                    ControlLinkState = GetConnectivityState(current.LinkQualityPercent),
+                    DataLinkState = GetConnectivityState(current.LinkQualityPercent),
+                    SatelliteCount = Math.Clamp(current.SatelliteCount + Random.Shared.Next(-1, 2), 10, 24)
+                };
+                _vehicleTelemetry[vehicleId] = updated;
+                await _hub.Clients.All.SendAsync("telemetryUpdated", updated, stoppingToken);
+            }
+
+            foreach (var (dockId, metadata) in _docks)
+            {
+                if (!metadata.Online || !_dockTelemetry.TryGetValue(dockId, out var current))
+                {
+                    continue;
+                }
+
+                var updated = current with
+                {
+                    Timestamp = DateTimeOffset.UtcNow,
+                    InternalTemperatureCelsius = Math.Clamp(current.InternalTemperatureCelsius + (Random.Shared.NextDouble() - 0.5) * 0.2, 18, 38),
+                    InternalHumidityPercent = Math.Clamp(current.InternalHumidityPercent + (Random.Shared.NextDouble() - 0.5) * 0.4, 35, 85),
+                    WindSpeedMetersPerSecond = Math.Clamp(current.WindSpeedMetersPerSecond + (Random.Shared.NextDouble() - 0.5) * 0.5, 0, 12)
+                };
+                _dockTelemetry[dockId] = updated;
+                await _hub.Clients.All.SendAsync("dockTelemetryUpdated", updated, stoppingToken);
+            }
+        }
+    }
+
+    private async Task ExecuteCommandAsync(VehicleCommand command, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await Task.Delay(650, cancellationToken);
+            command = UpdateCommand(command, CommandStatus.Executing, "UA simulator is executing the command.");
+            await PublishCommandAsync(command, cancellationToken);
+
+            switch (command.Type)
+            {
+                case "TAKEOFF":
+                    await SimulateTakeoffAsync(command.VehicleId, cancellationToken);
+                    break;
+                case "HOLD":
+                    UpdateVehicle(command.VehicleId, telemetry => telemetry with
+                    {
+                        FlightState = VehicleFlightState.Holding,
+                        GroundSpeedMetersPerSecond = 0
+                    });
+                    break;
+                case "RTH":
+                    await SimulateReturnHomeAsync(command.VehicleId, cancellationToken);
+                    break;
+                case "LAND":
+                    await SimulateLandingAsync(command.VehicleId, cancellationToken);
+                    break;
+            }
+
+            await Task.Delay(650, cancellationToken);
+            command = UpdateCommand(command, CommandStatus.Completed, "UA simulator confirmed the requested state change.");
+            await PublishCommandAsync(command, cancellationToken);
+        }
+        catch (Exception exception)
+        {
+            command = UpdateCommand(command, CommandStatus.Failed, exception.Message);
+            await PublishCommandAsync(command, CancellationToken.None);
+        }
+    }
+
+    private async Task ExecuteMissionAsync(
+        VehicleCommand command,
+        MissionDefinition mission,
+        CancellationToken cancellationToken)
+    {
+        var executionId = command.MissionExecutionId
+            ?? throw new InvalidOperationException("Mission command is missing its execution identifier.");
+
+        try
+        {
+            _missionExecutions.UpdateProgress(executionId, MissionExecutionStatus.Starting, progressPercent: 0);
+            UpdateVehicle(command.VehicleId, telemetry => telemetry with
+            {
+                ActiveMissionExecutionId = executionId,
+                CurrentWaypointSequence = null,
+                MissionProgressPercent = 0
+            });
+            await Task.Delay(500, cancellationToken);
+            command = UpdateCommand(command, CommandStatus.Executing, "Simulator is flying the active patrol route.");
+            await PublishCommandAsync(command, cancellationToken);
+            await SimulateTakeoffAsync(command.VehicleId, cancellationToken);
+
+            var orderedWaypoints = mission.Waypoints.OrderBy(waypoint => waypoint.Sequence).ToArray();
+            foreach (var waypoint in orderedWaypoints)
+            {
+                var progress = orderedWaypoints.Length == 0
+                    ? 0
+                    : (waypoint.Sequence - 1) * 80d / orderedWaypoints.Length;
+                _missionExecutions.UpdateProgress(
+                    executionId,
+                    MissionExecutionStatus.Executing,
+                    waypoint.Sequence,
+                    progress);
+                UpdateVehicle(command.VehicleId, telemetry => telemetry with
+                {
+                    CurrentWaypointSequence = waypoint.Sequence,
+                    MissionProgressPercent = progress
+                });
+                await FlyToAsync(
+                    command.VehicleId,
+                    waypoint.Latitude,
+                    waypoint.Longitude,
+                    waypoint.AltitudeMeters,
+                    waypoint.SpeedMetersPerSecond,
+                    cancellationToken);
+                if (waypoint.HoldSeconds > 0)
+                {
+                    UpdateVehicle(command.VehicleId, telemetry => telemetry with
+                    {
+                        FlightState = VehicleFlightState.Holding,
+                        GroundSpeedMetersPerSecond = 0
+                    });
+                    await Task.Delay(Math.Min(waypoint.HoldSeconds * 100, 1_500), cancellationToken);
+                    UpdateVehicle(command.VehicleId, telemetry => telemetry with
+                    {
+                        FlightState = VehicleFlightState.Mission,
+                        GroundSpeedMetersPerSecond = waypoint.SpeedMetersPerSecond
+                    });
+                }
+
+                var completedProgress = waypoint.Sequence * 80d / orderedWaypoints.Length;
+                _missionExecutions.UpdateProgress(
+                    executionId,
+                    MissionExecutionStatus.Executing,
+                    waypoint.Sequence,
+                    completedProgress);
+                UpdateVehicle(command.VehicleId, telemetry => telemetry with
+                {
+                    CurrentWaypointSequence = waypoint.Sequence,
+                    MissionProgressPercent = completedProgress
+                });
+            }
+
+            _missionExecutions.UpdateProgress(
+                executionId,
+                MissionExecutionStatus.Returning,
+                progressPercent: 85);
+            UpdateVehicle(command.VehicleId, telemetry => telemetry with
+            {
+                MissionProgressPercent = 85
+            });
+            await SimulateReturnHomeAsync(command.VehicleId, cancellationToken, executionId);
+
+            _missionExecutions.UpdateProgress(
+                executionId,
+                MissionExecutionStatus.Completed,
+                progressPercent: 100);
+            UpdateVehicle(command.VehicleId, telemetry => telemetry with
+            {
+                ActiveMissionExecutionId = null,
+                CurrentWaypointSequence = null,
+                MissionProgressPercent = null
+            });
+            command = UpdateCommand(command, CommandStatus.Completed, "Patrol route completed and UAV returned to Home Dock.");
+            await PublishCommandAsync(command, cancellationToken);
+        }
+        catch (Exception exception)
+        {
+            _missionExecutions.Fail(executionId, "SIMULATION_FAILED", exception.Message);
+            UpdateVehicle(command.VehicleId, telemetry => telemetry with
+            {
+                ActiveMissionExecutionId = null,
+                CurrentWaypointSequence = null,
+                MissionProgressPercent = null
+            });
+            command = UpdateCommand(command, CommandStatus.Failed, exception.Message);
+            await PublishCommandAsync(command, CancellationToken.None);
+        }
+    }
+
+    private async Task FlyToAsync(
+        string vehicleId,
+        double targetLatitude,
+        double targetLongitude,
+        double targetAltitude,
+        double speed,
+        CancellationToken cancellationToken)
+    {
+        var start = GetTelemetry(vehicleId)
+            ?? throw new KeyNotFoundException($"Telemetry for '{vehicleId}' was not found.");
+        var deltaLatitude = targetLatitude - start.Latitude;
+        var deltaLongitude = targetLongitude - start.Longitude;
+        var heading = (Math.Atan2(deltaLongitude, deltaLatitude) * 180 / Math.PI + 360) % 360;
+        const int steps = 10;
+        for (var step = 1; step <= steps; step++)
+        {
+            var progress = step / (double)steps;
+            UpdateVehicle(vehicleId, telemetry => telemetry with
+            {
+                FlightState = telemetry.FlightState == VehicleFlightState.Returning
+                    ? VehicleFlightState.Returning
+                    : VehicleFlightState.Mission,
+                Latitude = start.Latitude + deltaLatitude * progress,
+                Longitude = start.Longitude + deltaLongitude * progress,
+                AltitudeMeters = start.AltitudeMeters + (targetAltitude - start.AltitudeMeters) * progress,
+                GroundSpeedMetersPerSecond = speed,
+                HeadingDegrees = heading
+            });
+            await Task.Delay(180, cancellationToken);
+        }
+    }
+
+    private async Task SimulateTakeoffAsync(string vehicleId, CancellationToken cancellationToken)
+    {
+        UpdateVehicle(vehicleId, telemetry => telemetry with
+        {
+            FlightState = VehicleFlightState.Armed,
+            Armed = true
+        });
+        UpdateHomeDock(vehicleId, dock => dock with
+        {
+            State = DockOperationalState.Preparing,
+            DoorState = DockDoorState.Opening,
+            ChargingState = DockChargingState.Idle,
+            VehiclePositionState = DockVehiclePositionState.Aligned
+        });
+        await Task.Delay(700, cancellationToken);
+
+        UpdateVehicle(vehicleId, telemetry => telemetry with
+        {
+            FlightState = VehicleFlightState.TakingOff,
+            InAir = true,
+            AltitudeMeters = 8,
+            GroundSpeedMetersPerSecond = 2.5
+        });
+        await Task.Delay(900, cancellationToken);
+
+        UpdateVehicle(vehicleId, telemetry => telemetry with
+        {
+            FlightState = VehicleFlightState.Mission,
+            AltitudeMeters = 80,
+            GroundSpeedMetersPerSecond = 13.8
+        });
+        UpdateHomeDock(vehicleId, dock => dock with
+        {
+            State = DockOperationalState.WaitingForReturn,
+            DoorState = DockDoorState.Closed,
+            VehiclePositionState = DockVehiclePositionState.Empty,
+            OccupiedVehicleId = null
+        });
+    }
+
+    private async Task SimulateLandingAsync(string vehicleId, CancellationToken cancellationToken)
+    {
+        UpdateVehicle(vehicleId, telemetry => telemetry with
+        {
+            FlightState = VehicleFlightState.Landing,
+            GroundSpeedMetersPerSecond = 2,
+            AltitudeMeters = 12
+        });
+        await Task.Delay(900, cancellationToken);
+
+        UpdateVehicle(vehicleId, telemetry => telemetry with
+        {
+            FlightState = VehicleFlightState.Charging,
+            Armed = false,
+            InAir = false,
+            AltitudeMeters = 0,
+            GroundSpeedMetersPerSecond = 0
+        });
+        UpdateHomeDock(vehicleId, dock => dock with
+        {
+            State = DockOperationalState.Charging,
+            DoorState = DockDoorState.Closed,
+            ChargingState = DockChargingState.Charging,
+            VehiclePositionState = DockVehiclePositionState.Aligned,
+            OccupiedVehicleId = vehicleId
+        });
+    }
+
+    private async Task SimulateReturnHomeAsync(
+        string vehicleId,
+        CancellationToken cancellationToken,
+        Guid? missionExecutionId = null)
+    {
+        var telemetry = GetTelemetry(vehicleId)
+            ?? throw new KeyNotFoundException($"Telemetry for '{vehicleId}' was not found.");
+        var homeDock = GetDock(telemetry.HomeDockId)
+            ?? throw new KeyNotFoundException($"Home Dock '{telemetry.HomeDockId}' was not found.");
+        var returnAltitude = Math.Max(telemetry.AltitudeMeters, 60);
+
+        UpdateVehicle(vehicleId, current => current with
+        {
+            FlightState = VehicleFlightState.Returning,
+            GroundSpeedMetersPerSecond = 12.5,
+            AltitudeMeters = returnAltitude
+        });
+        UpdateHomeDock(vehicleId, dock => dock with
+        {
+            State = DockOperationalState.Recovering,
+            DoorState = DockDoorState.Opening,
+            ChargingState = DockChargingState.Idle,
+            VehiclePositionState = DockVehiclePositionState.Landing
+        });
+
+        await FlyToAsync(
+            vehicleId,
+            homeDock.Latitude,
+            homeDock.Longitude,
+            returnAltitude,
+            12.5,
+            cancellationToken);
+        if (missionExecutionId is not null)
+        {
+            _missionExecutions.UpdateProgress(
+                missionExecutionId.Value,
+                MissionExecutionStatus.Landing,
+                progressPercent: 95);
+            UpdateVehicle(vehicleId, current => current with
+            {
+                MissionProgressPercent = 95
+            });
+        }
+        await SimulateLandingAsync(vehicleId, cancellationToken);
+    }
+
+    private void UpdateVehicle(string vehicleId, Func<VehicleTelemetry, VehicleTelemetry> update)
+    {
+        _vehicleTelemetry.AddOrUpdate(
+            vehicleId,
+            _ => throw new KeyNotFoundException($"Vehicle '{vehicleId}' was not found."),
+            (_, current) => update(current) with { Timestamp = DateTimeOffset.UtcNow });
+    }
+
+    private void UpdateHomeDock(string vehicleId, Func<DockTelemetry, DockTelemetry> update)
+    {
+        var dockId = GetTelemetry(vehicleId)?.HomeDockId
+            ?? throw new KeyNotFoundException($"Home Dock for vehicle '{vehicleId}' was not found.");
+
+        _dockTelemetry.AddOrUpdate(
+            dockId,
+            _ => throw new KeyNotFoundException($"Dock '{dockId}' was not found."),
+            (_, current) => update(current) with { Timestamp = DateTimeOffset.UtcNow });
+    }
+
+    private string GetPairedVehicleId(string dockId) =>
+        _vehicleTelemetry.Values
+            .Single(telemetry => telemetry.HomeDockId.Equals(dockId, StringComparison.OrdinalIgnoreCase))
+            .VehicleId;
+
+    private VehicleCommand UpdateCommand(VehicleCommand command, CommandStatus status, string message)
+    {
+        var updated = command with
+        {
+            Status = status,
+            Message = message,
+            UpdatedAt = DateTimeOffset.UtcNow
+        };
+        _commands[updated.Id] = updated;
+        return updated;
+    }
+
+    private static VehicleTelemetry CreateVehicleTelemetry(
+        string vehicleId,
+        DateTimeOffset timestamp,
+        VehicleFlightState flightState,
+        bool armed,
+        bool inAir,
+        double latitude,
+        double longitude,
+        double altitudeMeters,
+        double groundSpeedMetersPerSecond,
+        double headingDegrees,
+        double batteryPercent,
+        string rtkStatus,
+        int satelliteCount,
+        int linkQualityPercent,
+        string homeDockId)
+    {
+        var health = flightState == VehicleFlightState.Fault
+            ? DeviceHealthState.Critical
+            : DeviceHealthState.Healthy;
+        return new VehicleTelemetry
+        {
+            VehicleId = vehicleId,
+            Timestamp = timestamp,
+            FlightState = flightState,
+            Armed = armed,
+            InAir = inAir,
+            Latitude = latitude,
+            Longitude = longitude,
+            AltitudeMeters = altitudeMeters,
+            GroundSpeedMetersPerSecond = groundSpeedMetersPerSecond,
+            HeadingDegrees = headingDegrees,
+            BatteryPercent = batteryPercent,
+            BatteryVoltage = null,
+            BatteryCurrent = null,
+            BatteryCellVoltages = null,
+            RemainingFlightTimeSeconds = inAir ? (int)(batteryPercent * 12) : null,
+            DistanceToHomeMeters = null,
+            EstimatedTimeToHomeSeconds = null,
+            RtkStatus = rtkStatus,
+            SatelliteCount = satelliteCount,
+            LinkQualityPercent = linkQualityPercent,
+            ControlLinkState = GetConnectivityState(linkQualityPercent),
+            DataLinkState = GetConnectivityState(linkQualityPercent),
+            FlightControllerHealth = health,
+            MotorHealth = health,
+            ControlAuthority = ControlAuthority.Autopilot,
+            FailsafeActive = false,
+            FailsafeReason = null,
+            ActiveMissionExecutionId = null,
+            CurrentWaypointSequence = null,
+            MissionProgressPercent = null,
+            HomeDockId = homeDockId
+        };
+    }
+
+    private static DockTelemetry CreateDockTelemetry(
+        string dockId,
+        DateTimeOffset timestamp,
+        DockOperationalState state,
+        DockDoorState doorState,
+        DockChargingState chargingState,
+        double temperature,
+        double humidity,
+        double windSpeed,
+        bool raining,
+        string? occupiedVehicleId)
+    {
+        var faulted = state == DockOperationalState.Fault;
+        return new DockTelemetry
+        {
+            DockId = dockId,
+            Timestamp = timestamp,
+            State = state,
+            DoorState = doorState,
+            ChargingState = chargingState,
+            PowerState = faulted ? DockPowerState.Fault : DockPowerState.Grid,
+            NetworkState = faulted ? ConnectivityState.Disconnected : ConnectivityState.Connected,
+            ControllerHealth = faulted ? DeviceHealthState.Critical : DeviceHealthState.Healthy,
+            VehiclePositionState = occupiedVehicleId is null
+                ? DockVehiclePositionState.Empty
+                : DockVehiclePositionState.Aligned,
+            InputVoltage = faulted ? null : 220,
+            BackupBatteryPercent = null,
+            ChargingVoltage = chargingState == DockChargingState.Charging ? 52 : null,
+            ChargingCurrent = chargingState == DockChargingState.Charging ? 8.5 : null,
+            PadClear = !faulted,
+            WeatherSafe = !raining && windSpeed <= 8,
+            InternalTemperatureCelsius = temperature,
+            InternalHumidityPercent = humidity,
+            WindSpeedMetersPerSecond = windSpeed,
+            Raining = raining,
+            ErrorCode = faulted ? "DOCK_SIM_FAULT" : null,
+            ErrorMessage = faulted ? "Simulated Dock fault." : null,
+            OccupiedVehicleId = occupiedVehicleId
+        };
+    }
+
+    private static ConnectivityState GetConnectivityState(int qualityPercent) => qualityPercent switch
+    {
+        <= 0 => ConnectivityState.Disconnected,
+        < 60 => ConnectivityState.Degraded,
+        _ => ConnectivityState.Connected
+    };
+
+    private static DeviceAvailabilityState GetVehicleAvailability(
+        bool online,
+        VehicleTelemetry telemetry)
+    {
+        if (!online || telemetry.FlightState == VehicleFlightState.Fault)
+        {
+            return DeviceAvailabilityState.Disabled;
+        }
+
+        return telemetry.FlightState is VehicleFlightState.Docked or
+            VehicleFlightState.Charging or
+            VehicleFlightState.Standby
+            ? DeviceAvailabilityState.Available
+            : DeviceAvailabilityState.Busy;
+    }
+
+    private static DeviceHealthState GetVehicleHealth(bool online, VehicleTelemetry telemetry)
+    {
+        if (!online || telemetry.FlightState == VehicleFlightState.Fault)
+        {
+            return DeviceHealthState.Critical;
+        }
+
+        return telemetry.BatteryPercent < 30 || telemetry.LinkQualityPercent < 60 || telemetry.RtkStatus == "NONE"
+            ? DeviceHealthState.Warning
+            : DeviceHealthState.Healthy;
+    }
+
+    private static DeviceHealthState GetDockHealth(bool online, DockTelemetry telemetry)
+    {
+        if (!online ||
+            telemetry.State == DockOperationalState.Fault ||
+            telemetry.PowerState is DockPowerState.Offline or DockPowerState.Fault ||
+            telemetry.ControllerHealth == DeviceHealthState.Critical)
+        {
+            return DeviceHealthState.Critical;
+        }
+
+        return telemetry.InternalTemperatureCelsius > 35 || telemetry.Raining
+            ? DeviceHealthState.Warning
+            : DeviceHealthState.Healthy;
+    }
+
+    private Task PublishCommandAsync(VehicleCommand command, CancellationToken cancellationToken) =>
+        _hub.Clients.All.SendAsync("commandStatusChanged", command, cancellationToken);
+}

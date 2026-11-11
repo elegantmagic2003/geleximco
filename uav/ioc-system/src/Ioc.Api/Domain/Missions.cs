@@ -1,0 +1,96 @@
+namespace Ioc.Api.Domain;
+
+public enum MissionDefinitionStatus
+{
+    Draft,
+    Active,
+    Inactive
+}
+
+public enum MissionType
+{
+    Patrol,
+    IncidentResponse,
+    ManualInspection
+}
+
+public enum MissionExecutionStatus
+{
+    Created,
+    Uploading,
+    Ready,
+    Starting,
+    Executing,
+    Returning,
+    Landing,
+    Completed,
+    Cancelled,
+    Failed,
+    Aborted
+}
+
+public sealed record MissionWaypointInput(
+    double Latitude,
+    double Longitude,
+    double AltitudeMeters,
+    double SpeedMetersPerSecond,
+    int HoldSeconds);
+
+public sealed record MissionWaypoint(
+    int Sequence,
+    double Latitude,
+    double Longitude,
+    double AltitudeMeters,
+    double SpeedMetersPerSecond,
+    int HoldSeconds);
+
+public sealed record SaveMissionDefinitionRequest(
+    string Name,
+    string VehicleId,
+    MissionType Type,
+    IReadOnlyList<MissionWaypointInput> Waypoints);
+
+public sealed record MissionDefinition(
+    Guid Id,
+    string Name,
+    string VehicleId,
+    string HomeDockId,
+    MissionType Type,
+    int Version,
+    MissionDefinitionStatus Status,
+    IReadOnlyList<MissionWaypoint> Waypoints,
+    double EstimatedDistanceMeters,
+    int EstimatedDurationSeconds,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset UpdatedAt);
+
+public sealed record MissionExecution(
+    Guid Id,
+    Guid MissionDefinitionId,
+    int MissionDefinitionVersion,
+    MissionType Type,
+    string VehicleId,
+    string HomeDockId,
+    IReadOnlyList<MissionWaypoint> WaypointSnapshot,
+    MissionExecutionStatus Status,
+    Guid? CommandId,
+    int? CurrentWaypointSequence,
+    double ProgressPercent,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset UpdatedAt,
+    DateTimeOffset? StartedAt,
+    DateTimeOffset? CompletedAt,
+    string? FailureCode,
+    string? FailureMessage);
+
+public sealed record MissionValidationResult(
+    bool IsValid,
+    IReadOnlyList<string> Errors,
+    double EstimatedDistanceMeters,
+    int EstimatedDurationSeconds);
+
+public sealed record StartMissionRequest(string? IdempotencyKey);
+
+public sealed record StartMissionResult(
+    MissionExecution Execution,
+    VehicleCommand Command);

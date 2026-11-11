@@ -1,0 +1,238 @@
+export type FlightState =
+  | "Standby"
+  | "Armed"
+  | "TakingOff"
+  | "Mission"
+  | "Holding"
+  | "Returning"
+  | "Landing"
+  | "Docked"
+  | "Charging"
+  | "Fault";
+
+export type CommandStatus =
+  | "Created"
+  | "Accepted"
+  | "Executing"
+  | "Completed"
+  | "Rejected"
+  | "Failed"
+  | "Unknown";
+
+export type DeviceHealth = "Healthy" | "Warning" | "Critical" | "Unknown";
+
+export type DeviceAvailability = "Unknown" | "Available" | "Busy" | "Maintenance" | "Disabled";
+
+export type ConnectivityState = "Unknown" | "Connected" | "Degraded" | "Disconnected";
+
+export type ControlAuthority = "Unknown" | "Autopilot" | "LocalController" | "Ioc" | "Failsafe";
+
+export type DockState =
+  | "Offline"
+  | "Idle"
+  | "Preparing"
+  | "ReadyForTakeoff"
+  | "WaitingForReturn"
+  | "Recovering"
+  | "Charging"
+  | "Fault";
+
+export type DockDoorState = "Unknown" | "Closed" | "Opening" | "Open" | "Closing" | "Jammed";
+export type DockChargingState = "Unknown" | "Idle" | "Connecting" | "Charging" | "Completed" | "Fault";
+export type DockPowerState = "Unknown" | "Grid" | "Backup" | "Offline" | "Fault";
+export type DockVehiclePositionState = "Unknown" | "Empty" | "Landing" | "Aligned" | "Misaligned";
+
+export interface VehicleSummary {
+  id: string;
+  displayName: string;
+  model: string;
+  serialNumber: string;
+  firmwareVersion: string;
+  online: boolean;
+  health: DeviceHealth;
+  availability: DeviceAvailability;
+  flightState: FlightState;
+  batteryPercent: number;
+  linkQualityPercent: number;
+  lastSeenAt: string;
+  homeDockId: string;
+}
+
+export interface DockSummary {
+  id: string;
+  displayName: string;
+  model: string;
+  serialNumber: string;
+  firmwareVersion: string;
+  online: boolean;
+  health: DeviceHealth;
+  state: DockState;
+  lastSeenAt: string;
+  latitude: number;
+  longitude: number;
+  pairedVehicleId: string;
+  occupiedVehicleId?: string;
+}
+
+export interface VehicleTelemetry {
+  vehicleId: string;
+  timestamp: string;
+  flightState: FlightState;
+  armed: boolean;
+  inAir: boolean;
+  latitude: number;
+  longitude: number;
+  altitudeMeters: number;
+  groundSpeedMetersPerSecond: number;
+  headingDegrees: number;
+  batteryPercent: number;
+  batteryVoltage?: number;
+  batteryCurrent?: number;
+  batteryCellVoltages?: number[];
+  remainingFlightTimeSeconds?: number;
+  distanceToHomeMeters?: number;
+  estimatedTimeToHomeSeconds?: number;
+  rtkStatus: string;
+  satelliteCount: number;
+  linkQualityPercent: number;
+  controlLinkState: ConnectivityState;
+  dataLinkState: ConnectivityState;
+  flightControllerHealth: DeviceHealth;
+  motorHealth: DeviceHealth;
+  controlAuthority: ControlAuthority;
+  failsafeActive: boolean;
+  failsafeReason?: string;
+  activeMissionExecutionId?: string;
+  currentWaypointSequence?: number;
+  missionProgressPercent?: number;
+  homeDockId: string;
+}
+
+export interface DockTelemetry {
+  dockId: string;
+  timestamp: string;
+  state: DockState;
+  doorState: DockDoorState;
+  chargingState: DockChargingState;
+  powerState: DockPowerState;
+  networkState: ConnectivityState;
+  controllerHealth: DeviceHealth;
+  vehiclePositionState: DockVehiclePositionState;
+  inputVoltage?: number;
+  backupBatteryPercent?: number;
+  chargingVoltage?: number;
+  chargingCurrent?: number;
+  padClear: boolean;
+  weatherSafe: boolean;
+  internalTemperatureCelsius: number;
+  internalHumidityPercent: number;
+  windSpeedMetersPerSecond: number;
+  raining: boolean;
+  errorCode?: string;
+  errorMessage?: string;
+  occupiedVehicleId?: string;
+}
+
+export interface AvailableCommand {
+  type: string;
+  displayName: string;
+  requiresConfirmation: boolean;
+}
+
+export interface VehicleCommand {
+  id: string;
+  vehicleId: string;
+  type: string;
+  idempotencyKey: string;
+  status: CommandStatus;
+  missionExecutionId?: string;
+  message?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type MissionDefinitionStatus =
+  | "Draft"
+  | "Active"
+  | "Inactive";
+
+export type MissionType = "Patrol" | "IncidentResponse" | "ManualInspection";
+
+export type MissionExecutionStatus =
+  | "Created"
+  | "Uploading"
+  | "Ready"
+  | "Starting"
+  | "Executing"
+  | "Returning"
+  | "Landing"
+  | "Completed"
+  | "Cancelled"
+  | "Failed"
+  | "Aborted";
+
+export interface MissionWaypointInput {
+  latitude: number;
+  longitude: number;
+  altitudeMeters: number;
+  speedMetersPerSecond: number;
+  holdSeconds: number;
+}
+
+export interface MissionWaypoint extends MissionWaypointInput {
+  sequence: number;
+}
+
+export interface SaveMissionDefinitionRequest {
+  name: string;
+  vehicleId: string;
+  type: MissionType;
+  waypoints: MissionWaypointInput[];
+}
+
+export interface MissionDefinition {
+  id: string;
+  name: string;
+  vehicleId: string;
+  homeDockId: string;
+  type: MissionType;
+  version: number;
+  status: MissionDefinitionStatus;
+  waypoints: MissionWaypoint[];
+  estimatedDistanceMeters: number;
+  estimatedDurationSeconds: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MissionExecution {
+  id: string;
+  missionDefinitionId: string;
+  missionDefinitionVersion: number;
+  type: MissionType;
+  vehicleId: string;
+  homeDockId: string;
+  waypointSnapshot: MissionWaypoint[];
+  status: MissionExecutionStatus;
+  commandId?: string;
+  currentWaypointSequence?: number;
+  progressPercent: number;
+  createdAt: string;
+  updatedAt: string;
+  startedAt?: string;
+  completedAt?: string;
+  failureCode?: string;
+  failureMessage?: string;
+}
+
+export interface StartMissionResult {
+  execution: MissionExecution;
+  command: VehicleCommand;
+}
+
+export interface MissionValidationResult {
+  isValid: boolean;
+  errors: string[];
+  estimatedDistanceMeters: number;
+  estimatedDurationSeconds: number;
+}
