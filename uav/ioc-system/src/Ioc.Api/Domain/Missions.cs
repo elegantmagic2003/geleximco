@@ -10,8 +10,7 @@ public enum MissionDefinitionStatus
 public enum MissionType
 {
     Patrol,
-    IncidentResponse,
-    ManualInspection
+    IncidentResponse
 }
 
 public enum MissionExecutionStatus

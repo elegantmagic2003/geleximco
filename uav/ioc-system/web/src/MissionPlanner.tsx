@@ -8,18 +8,23 @@ import {
 } from "maplibre-gl";
 import type { Feature, LineString } from "geojson";
 import "maplibre-gl/dist/maplibre-gl.css";
-import { createMission, getMissions, getTrafficAlerts, setActiveMission, updateMission, validateMission } from "./api";
+import { createMission, createTrafficAlert, getMissions, getTrafficAlerts, setActiveMission, updateMission, validateMission } from "./api";
 import type {
+  AlertSeverity,
   DockSummary,
   MissionDefinition,
   MissionType,
   MissionValidationResult,
   MissionWaypointInput,
   SaveMissionDefinitionRequest,
+  SaveTrafficAlertRequest,
   TrafficAlert,
+  TrafficAlertType,
   VehicleSummary,
   VehicleTelemetry,
 } from "./types";
+
+type ManualAlertDraft = SaveTrafficAlertRequest;
 
 const defaultWaypoint = (latitude: number, longitude: number): MissionWaypointInput => ({
   latitude,
@@ -28,6 +33,38 @@ const defaultWaypoint = (latitude: number, longitude: number): MissionWaypointIn
   speedMetersPerSecond: 12,
   holdSeconds: 0,
 });
+
+const createManualAlertDraft = (latitude: number, longitude: number): ManualAlertDraft => ({
+  title: "",
+  description: "",
+  type: "Unknown",
+  severity: "Medium",
+  latitude,
+  longitude,
+  roadSegment: "",
+  direction: "",
+  lane: "",
+  kilometerMarker: "",
+  sourceType: "Manual",
+  detectedAt: new Date().toISOString(),
+});
+
+const alertTypes: Array<{ value: TrafficAlertType; label: string }> = [
+  { value: "Unknown", label: "Chưa xác định" },
+  { value: "Accident", label: "Tai nạn" },
+  { value: "Congestion", label: "Ùn tắc" },
+  { value: "StoppedVehicle", label: "Xe dừng bất thường" },
+  { value: "WrongWayVehicle", label: "Xe đi ngược chiều" },
+  { value: "Obstacle", label: "Vật cản" },
+  { value: "LostCargo", label: "Rơi hàng hóa" },
+  { value: "FireOrSmoke", label: "Cháy hoặc khói" },
+  { value: "Pedestrian", label: "Người đi bộ" },
+  { value: "RoadDamage", label: "Hư hỏng mặt đường" },
+  { value: "WeatherHazard", label: "Thời tiết nguy hiểm" },
+  { value: "Other", label: "Khác" },
+];
+
+const alertSeverities: AlertSeverity[] = ["Low", "Medium", "High", "Critical"];
 
 function formatDistance(meters: number) {
   return meters >= 1000 ? `${(meters / 1000).toFixed(2)} km` : `${meters.toFixed(0)} m`;
@@ -53,6 +90,9 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
   const [missions, setMissions] = useState<MissionDefinition[]>([]);
   const [alerts, setAlerts] = useState<TrafficAlert[]>([]);
   const [selectedAlertId, setSelectedAlertId] = useState<string | null>(null);
+  const [manualAlertDraft, setManualAlertDraft] = useState<ManualAlertDraft | null>(null);
+  const [alertCreateMode, setAlertCreateMode] = useState(false);
+  const [creatingAlert, setCreatingAlert] = useState(false);
   const [visibleLayers, setVisibleLayers] = useState({ vehicles: true, docks: true, alerts: true });
   const [validation, setValidation] = useState<MissionValidationResult | null>(null);
   const [addMode, setAddMode] = useState(false);
@@ -66,16 +106,22 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
   const mapRef = useRef<MapLibreMap | null>(null);
   const mapReadyRef = useRef(false);
   const addModeRef = useRef(addMode);
+  const alertCreateModeRef = useRef(alertCreateMode);
   const readOnlyRef = useRef(false);
   const waypointMarkersRef = useRef<Marker[]>([]);
   const homeMarkerRef = useRef<Marker | null>(null);
   const vehicleMarkersRef = useRef<Marker[]>([]);
   const dockMarkersRef = useRef<Marker[]>([]);
   const alertMarkersRef = useRef<Marker[]>([]);
+  const manualAlertMarkerRef = useRef<Marker | null>(null);
 
   useEffect(() => {
     addModeRef.current = addMode;
   }, [addMode]);
+
+  useEffect(() => {
+    alertCreateModeRef.current = alertCreateMode;
+  }, [alertCreateMode]);
 
   useEffect(() => {
     if (!vehicleId && onlineVehicles[0]) setVehicleId(onlineVehicles[0].id);
@@ -143,6 +189,7 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
           event.stopPropagation();
           setVehicleId(vehicle.id);
           setSelectedAlertId(null);
+          setAlertCreateMode(false);
           map.flyTo({ center: [telemetry.longitude, telemetry.latitude], zoom: 16, essential: true });
         });
         return [new Marker({ element })
@@ -163,6 +210,7 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
           element.addEventListener("click", (event) => {
             event.stopPropagation();
             setSelectedAlertId(null);
+            setAlertCreateMode(false);
             map.flyTo({ center: [dock.longitude, dock.latitude], zoom: 16, essential: true });
           });
           return new Marker({ element })
@@ -182,6 +230,8 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
           event.stopPropagation();
           setSelectedAlertId(alert.id);
           setAddMode(false);
+          setAlertCreateMode(false);
+          setManualAlertDraft(null);
           map.flyTo({ center: [alert.longitude, alert.latitude], zoom: 17, essential: true });
         });
         return new Marker({ element })
@@ -234,6 +284,12 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
       setMapLoaded(true);
     });
     map.on("click", (event: MapMouseEvent) => {
+      if (alertCreateModeRef.current) {
+        setSelectedAlertId(null);
+        setManualAlertDraft(createManualAlertDraft(event.lngLat.lat, event.lngLat.lng));
+        setAlertCreateMode(false);
+        return;
+      }
       if (!addModeRef.current || readOnlyRef.current) return;
       setWaypoints((current) => [...current, defaultWaypoint(event.lngLat.lat, event.lngLat.lng)]);
       setHasUnsavedChanges(true);
@@ -245,11 +301,38 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
       vehicleMarkersRef.current.forEach((marker) => marker.remove());
       dockMarkersRef.current.forEach((marker) => marker.remove());
       alertMarkersRef.current.forEach((marker) => marker.remove());
+      manualAlertMarkerRef.current?.remove();
       map.remove();
       mapRef.current = null;
       mapReadyRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    manualAlertMarkerRef.current?.remove();
+    manualAlertMarkerRef.current = null;
+    if (!map || !manualAlertDraft) return;
+
+    const element = document.createElement("div");
+    element.className = "gis-marker alert-gis-marker manual-alert-marker";
+    element.textContent = "+";
+    element.title = "Vị trí cảnh báo thủ công";
+    const marker = new Marker({ element, draggable: true })
+      .setLngLat([manualAlertDraft.longitude, manualAlertDraft.latitude])
+      .addTo(map);
+    marker.on("dragend", () => {
+      const position = marker.getLngLat();
+      setManualAlertDraft((current) => current
+        ? { ...current, latitude: position.lat, longitude: position.lng }
+        : current);
+    });
+    manualAlertMarkerRef.current = marker;
+    return () => {
+      marker.remove();
+      if (manualAlertMarkerRef.current === marker) manualAlertMarkerRef.current = null;
+    };
+  }, [manualAlertDraft?.latitude, manualAlertDraft?.longitude]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -396,16 +479,58 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
     setHasUnsavedChanges(false);
   };
 
-  const createInspectionRoute = (alert: TrafficAlert) => {
+  const createIncidentResponseRoute = (alert: TrafficAlert) => {
     setMissionId(null);
-    setMissionName(`Kiểm tra ${alert.code}`);
-    setMissionType("ManualInspection");
+    setMissionName(`Xử lý ${alert.code}`);
+    setMissionType("IncidentResponse");
     setWaypoints([defaultWaypoint(alert.latitude, alert.longitude)]);
-    setMessage(`Đã dùng vị trí ${alert.code} làm điểm kiểm tra. Có thể thêm waypoint tiếp cận nếu cần.`);
+    setMessage(`Đã dùng vị trí ${alert.code} làm điểm xử lý sự cố. Có thể thêm waypoint tiếp cận nếu cần.`);
     setError(null);
     setHasUnsavedChanges(true);
     setAddMode(true);
     mapRef.current?.flyTo({ center: [alert.longitude, alert.latitude], zoom: 16, essential: true });
+  };
+
+  const beginManualAlert = () => {
+    setAddMode(false);
+    setSelectedAlertId(null);
+    setManualAlertDraft(null);
+    setAlertCreateMode(true);
+    setMessage("Nhấn lên bản đồ để chọn vị trí cảnh báo.");
+    setError(null);
+  };
+
+  const cancelManualAlert = () => {
+    setAlertCreateMode(false);
+    setManualAlertDraft(null);
+    setMessage(null);
+  };
+
+  const updateManualAlert = (patch: Partial<ManualAlertDraft>) => {
+    setManualAlertDraft((current) => current ? { ...current, ...patch } : current);
+  };
+
+  const saveManualAlert = async () => {
+    if (!manualAlertDraft || !manualAlertDraft.title.trim()) {
+      setError("Cần nhập tiêu đề cảnh báo.");
+      return;
+    }
+
+    setCreatingAlert(true);
+    setError(null);
+    try {
+      const created = await createTrafficAlert(manualAlertDraft);
+      setAlerts((current) => [created, ...current.filter((alert) => alert.id !== created.id)]);
+      setVisibleLayers((current) => ({ ...current, alerts: true }));
+      setSelectedAlertId(created.id);
+      setManualAlertDraft(null);
+      setAlertCreateMode(false);
+      setMessage(`Đã tạo cảnh báo ${created.code}.`);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Không thể tạo cảnh báo");
+    } finally {
+      setCreatingAlert(false);
+    }
   };
 
   const toggleLayer = (layer: keyof typeof visibleLayers) => {
@@ -469,12 +594,58 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
               <button className={visibleLayers.alerts ? "active" : ""} onClick={() => toggleLayer("alerts")}>Cảnh báo</button>
             </div>
             <div className="map-mode-toggle">
-              <button className={!addMode ? "active" : ""} onClick={() => setAddMode(false)}>Theo dõi</button>
-              <button disabled={isReadOnly} className={addMode ? "active" : ""} onClick={() => setAddMode(true)}>+ Waypoint</button>
+              <button className={!addMode && !alertCreateMode && !manualAlertDraft ? "active" : ""} onClick={() => { setAddMode(false); setAlertCreateMode(false); }}>Theo dõi</button>
+              <button disabled={isReadOnly} className={addMode ? "active" : ""} onClick={() => { setAddMode(true); setAlertCreateMode(false); }}>+ Waypoint</button>
+              <button className={alertCreateMode || manualAlertDraft ? "active alert-mode" : "alert-mode"} onClick={beginManualAlert}>+ Cảnh báo</button>
             </div>
           </div>
-          <div ref={mapContainerRef} className={`mission-map ${addMode ? "adding" : ""}`} />
-          {selectedAlert && (
+          <div ref={mapContainerRef} className={`mission-map ${addMode ? "adding" : ""} ${alertCreateMode ? "alerting" : ""}`} />
+          {manualAlertDraft && (
+            <article className="map-alert-card manual-alert-form">
+              <div className="map-alert-heading">
+                <div><span>MANUAL ALERT</span><strong>Tạo cảnh báo sự cố</strong></div>
+                <button onClick={cancelManualAlert}>×</button>
+              </div>
+              <label>
+                <span>TIÊU ĐỀ *</span>
+                <input autoFocus maxLength={200} value={manualAlertDraft.title} onChange={(event) => updateManualAlert({ title: event.target.value })} placeholder="Ví dụ: Xe dừng tại làn khẩn cấp" />
+              </label>
+              <div className="manual-alert-grid">
+                <label>
+                  <span>LOẠI SỰ CỐ</span>
+                  <select value={manualAlertDraft.type} onChange={(event) => updateManualAlert({ type: event.target.value as TrafficAlertType })}>
+                    {alertTypes.map((type) => <option key={type.value} value={type.value}>{type.label}</option>)}
+                  </select>
+                </label>
+                <label>
+                  <span>MỨC ĐỘ</span>
+                  <select value={manualAlertDraft.severity} onChange={(event) => updateManualAlert({ severity: event.target.value as AlertSeverity })}>
+                    {alertSeverities.map((severity) => <option key={severity} value={severity}>{severity}</option>)}
+                  </select>
+                </label>
+              </div>
+              <label>
+                <span>MÔ TẢ</span>
+                <textarea maxLength={2000} value={manualAlertDraft.description} onChange={(event) => updateManualAlert({ description: event.target.value })} placeholder="Thông tin quan sát được..." />
+              </label>
+              <div className="manual-alert-grid">
+                <label><span>ĐOẠN ĐƯỜNG</span><input value={manualAlertDraft.roadSegment} onChange={(event) => updateManualAlert({ roadSegment: event.target.value })} /></label>
+                <label><span>KM</span><input value={manualAlertDraft.kilometerMarker} onChange={(event) => updateManualAlert({ kilometerMarker: event.target.value })} /></label>
+                <label><span>HƯỚNG</span><input value={manualAlertDraft.direction} onChange={(event) => updateManualAlert({ direction: event.target.value })} /></label>
+                <label><span>LÀN</span><input value={manualAlertDraft.lane} onChange={(event) => updateManualAlert({ lane: event.target.value })} /></label>
+              </div>
+              <div className="manual-alert-coordinates">
+                <span>LAT {manualAlertDraft.latitude.toFixed(6)}</span>
+                <span>LNG {manualAlertDraft.longitude.toFixed(6)}</span>
+                <small>Có thể kéo marker để chỉnh vị trí</small>
+              </div>
+              <div className="manual-alert-actions">
+                <button className="secondary-action" onClick={cancelManualAlert}>Hủy</button>
+                <button className="create-incident-route" disabled={creatingAlert || !manualAlertDraft.title.trim()} onClick={() => void saveManualAlert()}>{creatingAlert ? "Đang lưu..." : "Tạo cảnh báo"}</button>
+              </div>
+            </article>
+          )}
+          {!manualAlertDraft && selectedAlert && (
             <article className="map-alert-card">
               <div className="map-alert-heading">
                 <div><span>{selectedAlert.code}</span><strong>{selectedAlert.title}</strong></div>
@@ -490,12 +661,12 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
                 <div><dt>Hướng / làn</dt><dd>{[selectedAlert.direction, selectedAlert.lane].filter(Boolean).join(" · ") || "--"}</dd></div>
                 <div><dt>Nguồn</dt><dd>{selectedAlert.sourceId ?? selectedAlert.sourceType}</dd></div>
               </dl>
-              <button className="create-inspection-route" onClick={() => createInspectionRoute(selectedAlert)}>Tạo tuyến kiểm tra</button>
+              <button className="create-incident-route" onClick={() => createIncidentResponseRoute(selectedAlert)}>Tạo tuyến xử lý sự cố</button>
             </article>
           )}
           <div className="map-instruction">
             <span>U</span> UAV <span className="dock-legend">D</span> Dock <span className="alert-legend">!</span> Cảnh báo
-            <i /> {addMode ? "Nhấn bản đồ để thêm waypoint" : "Chọn đối tượng để xem thông tin"}
+            <i /> {alertCreateMode ? "Nhấn bản đồ để chọn vị trí cảnh báo" : manualAlertDraft ? "Hoàn thiện thông tin cảnh báo" : addMode ? "Nhấn bản đồ để thêm waypoint" : "Chọn đối tượng để xem thông tin"}
           </div>
         </div>
 
@@ -514,7 +685,6 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
                 <span>LOẠI MISSION</span>
                 <select disabled={isReadOnly} value={missionType} onChange={(event) => { setMissionType(event.target.value as MissionType); setHasUnsavedChanges(true); }}>
                   <option value="Patrol">Patrol</option>
-                  <option value="ManualInspection">Manual inspection</option>
                   <option value="IncidentResponse">Incident response</option>
                 </select>
               </label>

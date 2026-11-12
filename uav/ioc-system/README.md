@@ -17,7 +17,7 @@ Phần mềm thử nghiệm để quản lý đội UAV và Dock tại IOC. Dự
 - Cấu hình độ cao, tốc độ và thời gian giữ tại từng waypoint.
 - Lưu và chỉnh sửa mission draft có version, validation và ước lượng quãng đường/thời gian.
 
-Phần giám sát giao thông, video wall, AI tracking phương tiện và traffic analytics là một dịch vụ khác, không nằm trong ứng dụng này.
+Media gateway hiện mới cung cấp nền RTSP/WebRTC và trạng thái stream theo UAV. Phần video wall, AI tracking phương tiện và traffic analytics vẫn là các dịch vụ riêng chưa được triển khai.
 
 ## Giả định vận hành hiện tại
 
@@ -31,9 +31,26 @@ Phần giám sát giao thông, video wall, AI tracking phương tiện và traff
 
 ```text
 ioc-system/
+├── infrastructure/    MediaMTX media gateway
 ├── src/Ioc.Api/       ASP.NET Core API, SignalR và UA simulator
-└── web/               React + TypeScript Device Operations dashboard
+├── web/               React + TypeScript Device Operations dashboard
+└── compose.yaml       Dịch vụ hạ tầng chạy bằng Docker
 ```
+
+## Chạy media gateway
+
+```powershell
+docker compose up -d media-gateway
+```
+
+MediaMTX mở các cổng local-only cho môi trường phát triển:
+
+- `8554/TCP`: RTSP ingest.
+- `8889/TCP` và `8189/UDP`: WebRTC/WHEP.
+- `9997/TCP`: Control API.
+- `9998/TCP`: Prometheus metrics.
+
+Gateway hiện chưa có nguồn video thật. Mỗi UAV dùng stream path `uav/{vehicleId}` và ở trạng thái `AwaitingSource` cho tới khi UA cung cấp RTSP pull source hoặc publish stream vào IOC. Cấu hình hiện tại chỉ dành cho máy phát triển; phải bổ sung authentication, TLS, TURN/NAT và network policy trước khi đưa vào mạng IOC.
 
 ## Chạy backend
 
@@ -59,6 +76,7 @@ Frontend mặc định chạy tại `http://localhost:5173` và proxy `/api`, `/
 - `GET /api/vehicles`
 - `GET /api/vehicles/{vehicleId}`
 - `GET /api/vehicles/{vehicleId}/telemetry`
+- `GET /api/vehicles/{vehicleId}/video-session`
 - `GET /api/vehicles/{vehicleId}/commands/available`
 - `POST /api/vehicles/{vehicleId}/commands`
 - `GET /api/docks`
@@ -104,7 +122,9 @@ Tab `Mission Executions` hiển thị các lần bay đang hoạt động và l�
 
 Chọn tab `GIS & Planner`, chọn UAV rồi bật chế độ `Waypoint` và nhấn lên bản đồ. Tuyến hiển thị là vòng khép kín:
 
-Màn hình này đồng thời là GIS Operations Map, hiển thị vị trí realtime của UAV, toàn bộ Dock và các `TrafficAlert`. Người vận hành có thể bật/tắt từng layer, chọn marker cảnh báo để xem thông tin và dùng `Tạo tuyến kiểm tra` để khởi tạo một mission `ManualInspection` tại vị trí cảnh báo. Cảnh báo và mission vẫn độc lập, không lưu quan hệ trực tiếp.
+Màn hình này đồng thời là GIS Operations Map, hiển thị vị trí realtime của UAV, toàn bộ Dock và các `TrafficAlert`. Người vận hành có thể bật/tắt từng layer, chọn marker cảnh báo để xem thông tin và dùng `Tạo tuyến xử lý sự cố` để khởi tạo một mission `IncidentResponse` tại vị trí cảnh báo. Cảnh báo và mission vẫn độc lập, không lưu quan hệ trực tiếp.
+
+Để ghi nhận sự cố thủ công, chọn `+ Cảnh báo`, nhấn vị trí trên bản đồ, kéo marker nếu cần rồi nhập loại sự cố, mức độ nghiêm trọng và thông tin đường. Cảnh báo được tạo với nguồn `Manual`, trạng thái ban đầu `New` và xuất hiện ngay trên lớp cảnh báo.
 
 ```text
 Home Dock → Waypoint 1 → ... → Waypoint N → Home Dock

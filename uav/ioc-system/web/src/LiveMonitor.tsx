@@ -7,6 +7,11 @@ function formatMetric(value: number | undefined, digits = 0) {
   return value === undefined ? "--" : value.toFixed(digits);
 }
 
+function formatCoordinate(value: number | undefined, positive: "N" | "E", negative: "S" | "W") {
+  if (value === undefined) return "--";
+  return `${Math.abs(value).toFixed(6)}° ${value >= 0 ? positive : negative}`;
+}
+
 export default function LiveMonitor({
   vehicles,
   vehicleTelemetry,
@@ -86,6 +91,13 @@ export default function LiveMonitor({
         <select value={vehicleId} onChange={(event) => setVehicleId(event.target.value)}>
           {selectableVehicles.map((item) => <option key={item.id} value={item.id}>{item.id}</option>)}
         </select>
+      </div>
+
+      <div className="monitor-coordinates">
+        <span className="telemetry-icon">⌖</span>
+        <div><small>LAT</small><strong>{formatCoordinate(telemetry?.latitude, "N", "S")}</strong></div>
+        <i />
+        <div><small>LNG</small><strong>{formatCoordinate(telemetry?.longitude, "E", "W")}</strong></div>
       </div>
 
       <div className="monitor-telemetry-bar">

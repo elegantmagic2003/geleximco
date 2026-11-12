@@ -1,0 +1,48 @@
+# Development-only media gateway. RTSP source details will be added after the UA
+# integration contract defines whether IOC pulls streams or UA publishes them.
+logLevel: info
+logDestinations: [stdout]
+
+authMethod: internal
+authInternalUsers:
+  # Safe for the local-only port bindings in compose.yaml. Replace this with
+  # HTTP/JWT authentication before exposing MediaMTX to the IOC network.
+  - user: any
+    pass:
+    ips: []
+    permissions:
+      - action: publish
+      - action: read
+      - action: api
+      - action: metrics
+
+api: true
+apiAddress: :9997
+metrics: true
+metricsAddress: :9998
+
+rtsp: true
+rtspAddress: :8554
+rtspTransports: [tcp]
+
+hls: false
+rtmp: false
+srt: false
+moq: false
+
+webrtc: true
+webrtcAddress: :8889
+webrtcAllowOrigins: ["http://localhost:5173"]
+webrtcLocalUDPAddress: :8189
+webrtcLocalTCPAddress: ""
+
+pathDefaults:
+  # Placeholder mode: each UAV path waits for a publisher. This will be changed
+  # to an rtsp:// source per path if the final integration uses pull mode.
+  source: publisher
+  overridePublisher: false
+  record: false
+
+paths:
+  all_others:
+

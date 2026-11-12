@@ -27,6 +27,9 @@ builder.Services.AddSingleton<SimulatedUaGateway>();
 builder.Services.AddSingleton<IUaGateway>(provider => provider.GetRequiredService<SimulatedUaGateway>());
 builder.Services.AddHostedService(provider => provider.GetRequiredService<SimulatedUaGateway>());
 builder.Services.AddSingleton<IMissionService, InMemoryMissionService>();
+builder.Services.Configure<MediaGatewayOptions>(
+    builder.Configuration.GetSection(MediaGatewayOptions.SectionName));
+builder.Services.AddHttpClient<IMediaStreamService, MediaMtxStreamService>();
 
 var app = builder.Build();
 
@@ -65,6 +68,15 @@ app.MapGet("/api/vehicles/{vehicleId}/telemetry", (string vehicleId, IUaGateway 
 {
     var telemetry = gateway.GetTelemetry(vehicleId);
     return telemetry is null ? Results.NotFound() : Results.Ok(telemetry);
+});
+
+app.MapGet("/api/vehicles/{vehicleId}/video-session", async (
+    string vehicleId,
+    IMediaStreamService mediaStreams,
+    CancellationToken cancellationToken) =>
+{
+    var session = await mediaStreams.GetSessionAsync(vehicleId, cancellationToken);
+    return session is null ? Results.NotFound() : Results.Ok(session);
 });
 
 app.MapGet("/api/vehicles/{vehicleId}/commands/available", (string vehicleId, IUaGateway gateway) =>

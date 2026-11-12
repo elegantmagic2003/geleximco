@@ -156,7 +156,7 @@ export type MissionDefinitionStatus =
   | "Active"
   | "Inactive";
 
-export type MissionType = "Patrol" | "IncidentResponse" | "ManualInspection";
+export type MissionType = "Patrol" | "IncidentResponse";
 
 export type MissionExecutionStatus =
   | "Created"
