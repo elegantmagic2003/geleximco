@@ -1,7 +1,9 @@
 using System.Text.Json.Serialization;
 using Ioc.Api.Domain;
 using Ioc.Api.Hubs;
+using Ioc.Api.Persistence;
 using Ioc.Api.Services;
+using Microsoft.EntityFrameworkCore;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -21,17 +23,29 @@ builder.Services.AddCors(options =>
             .AllowCredentials());
 });
 
-builder.Services.AddSingleton<IMissionExecutionService, InMemoryMissionExecutionService>();
-builder.Services.AddSingleton<ITrafficAlertService, InMemoryTrafficAlertService>();
+var databaseConnectionString = builder.Configuration.GetConnectionString("IocDatabase")
+    ?? throw new InvalidOperationException("Connection string 'IocDatabase' is required.");
+builder.Services.AddPooledDbContextFactory<IocDbContext>(options =>
+    options.UseNpgsql(
+        databaseConnectionString,
+        postgres => postgres.UseNetTopologySuite()));
+builder.Services.AddSingleton<IMissionExecutionService, DatabaseMissionExecutionService>();
+builder.Services.AddSingleton<ITrafficAlertService, DatabaseTrafficAlertService>();
+builder.Services.AddSingleton<IVehicleCommandStore, DatabaseVehicleCommandStore>();
 builder.Services.AddSingleton<SimulatedUaGateway>();
 builder.Services.AddSingleton<IUaGateway>(provider => provider.GetRequiredService<SimulatedUaGateway>());
 builder.Services.AddHostedService(provider => provider.GetRequiredService<SimulatedUaGateway>());
-builder.Services.AddSingleton<IMissionService, InMemoryMissionService>();
+builder.Services.AddSingleton<IMissionService, DatabaseMissionService>();
+builder.Services.AddSingleton<IMissionStartService, InMemoryMissionStartService>();
+builder.Services.Configure<SimulatorOptions>(
+    builder.Configuration.GetSection(SimulatorOptions.SectionName));
 builder.Services.Configure<MediaGatewayOptions>(
     builder.Configuration.GetSection(MediaGatewayOptions.SectionName));
 builder.Services.AddHttpClient<IMediaStreamService, MediaMtxStreamService>();
 
 var app = builder.Build();
+
+await DatabaseInitializer.InitializeAsync(app.Services);
 
 app.UseCors();
 
@@ -247,54 +261,29 @@ app.MapGet("/api/vehicles/{vehicleId}/active-mission-execution", (
 app.MapPost("/api/vehicles/{vehicleId}/missions/start", async (
     string vehicleId,
     StartMissionRequest request,
-    IMissionService missions,
-    IMissionExecutionService executions,
-    IUaGateway gateway,
+    IMissionStartService missionStarts,
     CancellationToken cancellationToken) =>
 {
-    var mission = missions.GetActiveMission(vehicleId);
-    if (mission is null)
-    {
-        return Results.BadRequest(new { error = $"Vehicle '{vehicleId}' has no active mission definition." });
-    }
-
-    MissionExecution? execution = null;
     try
     {
-        execution = executions.Create(mission);
-        executions.UpdateProgress(execution.Id, MissionExecutionStatus.Uploading);
-        var command = await gateway.StartMissionAsync(
-            mission,
-            execution.Id,
+        var result = await missionStarts.StartAsync(
+            vehicleId,
             request.IdempotencyKey,
             cancellationToken);
-        execution = executions.AttachCommand(execution.Id, command.Id);
         return Results.Accepted(
-            $"/api/mission-executions/{execution.Id}",
-            new StartMissionResult(execution, command));
+            $"/api/mission-executions/{result.Execution.Id}",
+            result);
     }
     catch (KeyNotFoundException exception)
     {
-        if (execution is not null)
-        {
-            executions.Fail(execution.Id, "START_FAILED", exception.Message);
-        }
         return Results.NotFound(new { error = exception.Message });
     }
     catch (ArgumentException exception)
     {
-        if (execution is not null)
-        {
-            executions.Fail(execution.Id, "START_REJECTED", exception.Message);
-        }
         return Results.BadRequest(new { error = exception.Message });
     }
     catch (InvalidOperationException exception)
     {
-        if (execution is not null)
-        {
-            executions.Fail(execution.Id, "START_CONFLICT", exception.Message);
-        }
         return Results.Conflict(new { error = exception.Message });
     }
 });

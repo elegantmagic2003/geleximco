@@ -119,11 +119,14 @@ export async function getActiveMissionExecution(vehicleId: string): Promise<Miss
   return readJson(response);
 }
 
-export async function startMission(vehicleId: string): Promise<StartMissionResult> {
+export async function startMission(
+  vehicleId: string,
+  idempotencyKey: string,
+): Promise<StartMissionResult> {
   return readJson(await fetch(`/api/vehicles/${encodeURIComponent(vehicleId)}/missions/start`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ idempotencyKey: `${vehicleId}-start-mission-${crypto.randomUUID()}` }),
+    body: JSON.stringify({ idempotencyKey }),
   }));
 }
 

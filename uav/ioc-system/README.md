@@ -25,7 +25,10 @@ Media gateway hiện mới cung cấp nền RTSP/WebRTC và trạng thái stream
 - Mỗi UAV có đúng một `HomeDockId`; mỗi Dock ghép cặp với đúng một UAV.
 - Mission bắt đầu tại Home Dock, đi qua danh sách waypoint và kết thúc bằng việc quay về chính Home Dock đó.
 - `RTH` luôn có nghĩa là quay về Home Dock của UAV.
+- Trong simulator, `RTH`, `LAND` hoặc `HOLD` sẽ hủy task mission hiện tại; execution chuyển `Aborting` rồi `Aborted` trước khi command mới tiếp quản UAV.
 - Sau khi hoàn thành waypoint cuối, hệ thống UA/autopilot dự kiến tự kích hoạt quá trình quay về. IOC chỉ theo dõi event và trạng thái thực tế do UA trả về.
+
+Simulator tính thời gian di chuyển từ khoảng cách Haversine, tốc độ waypoint và thay đổi độ cao. `Simulator:TimeScale` mặc định là `10`, nghĩa là 10 giây bay thực được mô phỏng trong 1 giây chạy ứng dụng. Tọa độ được nội suy theo `PositionUpdateIntervalMilliseconds`; telemetry timer không tự làm trôi vị trí ngoài task bay.
 
 ## Cấu trúc
 
@@ -36,6 +39,28 @@ ioc-system/
 ├── web/               React + TypeScript Device Operations dashboard
 └── compose.yaml       Dịch vụ hạ tầng chạy bằng Docker
 ```
+
+## PostgreSQL/PostGIS
+
+Mission definition, mission execution, vehicle command và traffic alert được lưu trong PostgreSQL. Vị trí Dock, waypoint và cảnh báo dùng cột PostGIS `geography(Point, 4326)` cùng GiST index. Telemetry realtime của simulator vẫn được giữ trong RAM.
+
+Khởi động database phát triển:
+
+```powershell
+docker compose up -d database
+```
+
+API tự áp dụng EF Core migration và seed catalog UAV/Dock cùng hai cảnh báo demo khi khởi động. Connection string phát triển nằm trong `src/Ioc.Api/appsettings.json`; ở môi trường khác nên ghi đè bằng biến `ConnectionStrings__IocDatabase`.
+
+Tạo migration mới sau khi thay đổi persistence entity:
+
+```powershell
+dotnet ef migrations add <MigrationName> --project src/Ioc.Api --output-dir Persistence/Migrations
+```
+
+Docker volume `ioc-database-data` giữ dữ liệu qua các lần restart container.
+
+Vì task bay của simulator không tồn tại sau khi process API restart, startup hiện đánh dấu execution chưa kết thúc thành `Failed/SIMULATOR_RESTARTED` và command dở dang thành `Unknown`. Khi tích hợp UA thật, cơ chế này phải được thay bằng bước đối soát trạng thái từ UA.
 
 ## Chạy media gateway
 
@@ -116,7 +141,7 @@ HTTP `202 Accepted` chỉ xác nhận IOC đã tiếp nhận yêu cầu. UI cậ
 
 `MissionDefinition` là tuyến bay được thiết kế và quản lý phiên bản. `MissionExecution` là một lần UAV thực hiện đúng snapshot waypoint của một phiên bản tuyến. Một definition có thể sinh nhiều execution; thay đổi definition sau này không làm thay đổi lịch sử lần bay cũ.
 
-Tab `Mission Executions` hiển thị các lần bay đang hoạt động và lịch sử, bao gồm UAV, loại nhiệm vụ, trạng thái, waypoint hiện tại, tiến độ, thời gian và thông tin lỗi. Dữ liệu demo hiện được giữ trong bộ nhớ và sẽ được chuyển sang database khi triển khai persistence.
+Tab `Mission Executions` hiển thị các lần bay đang hoạt động và lịch sử, bao gồm UAV, loại nhiệm vụ, trạng thái, waypoint hiện tại, tiến độ, thời gian và thông tin lỗi. Mission execution và snapshot waypoint được lưu trong PostgreSQL; restart API không làm mất lịch sử.
 
 ## Mission Planner
 

@@ -15,6 +15,7 @@ export type CommandStatus =
   | "Accepted"
   | "Executing"
   | "Completed"
+  | "Cancelled"
   | "Rejected"
   | "Failed"
   | "Unknown";
@@ -164,6 +165,7 @@ export type MissionExecutionStatus =
   | "Ready"
   | "Starting"
   | "Executing"
+  | "Aborting"
   | "Returning"
   | "Landing"
   | "Completed"

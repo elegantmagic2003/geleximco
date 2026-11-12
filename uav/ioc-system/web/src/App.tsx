@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as signalR from "@microsoft/signalr";
 import {
   getAvailableCommands,
@@ -109,6 +109,7 @@ export default function App() {
   const [connectionState, setConnectionState] = useState("Đang kết nối");
   const [pendingCommand, setPendingCommand] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const missionStartKeysRef = useRef<Record<string, string>>({});
 
   const upsertCommand = useCallback((command: VehicleCommand) => {
     setCommands((current) => {
@@ -152,6 +153,7 @@ export default function App() {
       .build();
 
     connection.on("telemetryUpdated", (next: VehicleTelemetry) => {
+      if (cancelled) return;
       setVehicleTelemetry((current) => ({ ...current, [next.vehicleId]: next }));
       setVehicles((current) => current.map((vehicle) => vehicle.id === next.vehicleId ? {
         ...vehicle,
@@ -165,6 +167,7 @@ export default function App() {
       } : vehicle));
     });
     connection.on("dockTelemetryUpdated", (next: DockTelemetry) => {
+      if (cancelled) return;
       setDockTelemetry((current) => ({ ...current, [next.dockId]: next }));
       setDocks((current) => current.map((dock) => dock.id === next.dockId ? {
         ...dock,
@@ -174,22 +177,35 @@ export default function App() {
         health: getDockHealth(dock.online, next),
       } : dock));
     });
-    connection.on("commandStatusChanged", upsertCommand);
-    connection.onreconnecting(() => setConnectionState("Đang kết nối lại"));
-    connection.onreconnected(() => setConnectionState("Trực tuyến"));
-    connection.onclose(() => setConnectionState("Mất kết nối"));
+    connection.on("commandStatusChanged", (command: VehicleCommand) => {
+      if (!cancelled) upsertCommand(command);
+    });
+    connection.onreconnecting(() => {
+      if (!cancelled) setConnectionState("Đang kết nối lại");
+    });
+    connection.onreconnected(() => {
+      if (cancelled) return;
+      setConnectionState("Trực tuyến");
+      void loadInventory();
+    });
+    connection.onclose(() => {
+      if (!cancelled) setConnectionState("Mất kết nối");
+    });
 
     connection
       .start()
-      .then(() => setConnectionState("Trực tuyến"))
+      .then(() => {
+        if (!cancelled) setConnectionState("Trực tuyến");
+      })
       .catch((reason: Error) => {
+        if (cancelled) return;
         setConnectionState("Mất kết nối");
         setError(reason.message);
       });
 
     return () => {
       cancelled = true;
-      void connection.stop();
+      void connection.stop().catch(() => undefined);
     };
   }, [upsertCommand]);
 
@@ -269,9 +285,13 @@ export default function App() {
 
     setPendingCommand("START_MISSION");
     setError(null);
+    const idempotencyKey = missionStartKeysRef.current[selectedVehicle.id]
+      ?? `${selectedVehicle.id}-start-mission-${crypto.randomUUID()}`;
+    missionStartKeysRef.current[selectedVehicle.id] = idempotencyKey;
     try {
-      const result = await startMission(selectedVehicle.id);
+      const result = await startMission(selectedVehicle.id, idempotencyKey);
       upsertCommand(result.command);
+      delete missionStartKeysRef.current[selectedVehicle.id];
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Không thể bắt đầu mission");
     } finally {

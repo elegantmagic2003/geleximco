@@ -20,6 +20,7 @@ public enum CommandStatus
     Accepted,
     Executing,
     Completed,
+    Cancelled,
     Rejected,
     Failed,
     Unknown

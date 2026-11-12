@@ -20,6 +20,7 @@ public enum MissionExecutionStatus
     Ready,
     Starting,
     Executing,
+    Aborting,
     Returning,
     Landing,
     Completed,

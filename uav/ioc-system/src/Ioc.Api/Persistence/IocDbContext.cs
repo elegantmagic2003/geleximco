@@ -1,0 +1,149 @@
+using Ioc.Api.Domain;
+using Microsoft.EntityFrameworkCore;
+
+namespace Ioc.Api.Persistence;
+
+public sealed class IocDbContext(DbContextOptions<IocDbContext> options) : DbContext(options)
+{
+    public DbSet<VehicleEntity> Vehicles => Set<VehicleEntity>();
+    public DbSet<DockEntity> Docks => Set<DockEntity>();
+    public DbSet<MissionDefinitionEntity> MissionDefinitions => Set<MissionDefinitionEntity>();
+    public DbSet<MissionWaypointEntity> MissionWaypoints => Set<MissionWaypointEntity>();
+    public DbSet<MissionExecutionEntity> MissionExecutions => Set<MissionExecutionEntity>();
+    public DbSet<MissionExecutionWaypointEntity> MissionExecutionWaypoints => Set<MissionExecutionWaypointEntity>();
+    public DbSet<VehicleCommandEntity> VehicleCommands => Set<VehicleCommandEntity>();
+    public DbSet<TrafficAlertEntity> TrafficAlerts => Set<TrafficAlertEntity>();
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        modelBuilder.HasPostgresExtension("postgis");
+
+        modelBuilder.Entity<VehicleEntity>(entity =>
+        {
+            entity.ToTable("vehicles");
+            entity.HasKey(item => item.Id);
+            entity.Property(item => item.Id).HasMaxLength(64);
+            entity.Property(item => item.DisplayName).HasMaxLength(120);
+            entity.Property(item => item.Model).HasMaxLength(120);
+            entity.Property(item => item.SerialNumber).HasMaxLength(120);
+            entity.Property(item => item.FirmwareVersion).HasMaxLength(64);
+            entity.Property(item => item.HomeDockId).HasMaxLength(64);
+            entity.HasIndex(item => item.SerialNumber).IsUnique();
+            entity.HasIndex(item => item.HomeDockId).IsUnique();
+        });
+
+        modelBuilder.Entity<DockEntity>(entity =>
+        {
+            entity.ToTable("docks");
+            entity.HasKey(item => item.Id);
+            entity.Property(item => item.Id).HasMaxLength(64);
+            entity.Property(item => item.DisplayName).HasMaxLength(120);
+            entity.Property(item => item.Model).HasMaxLength(120);
+            entity.Property(item => item.SerialNumber).HasMaxLength(120);
+            entity.Property(item => item.FirmwareVersion).HasMaxLength(64);
+            entity.Property(item => item.PairedVehicleId).HasMaxLength(64);
+            entity.Property(item => item.Location).HasColumnType("geography (point, 4326)");
+            entity.HasIndex(item => item.SerialNumber).IsUnique();
+            entity.HasIndex(item => item.PairedVehicleId).IsUnique();
+            entity.HasIndex(item => item.Location).HasMethod("gist");
+        });
+
+        modelBuilder.Entity<MissionDefinitionEntity>(entity =>
+        {
+            entity.ToTable("mission_definitions");
+            entity.HasKey(item => item.Id);
+            entity.Property(item => item.Name).HasMaxLength(120);
+            entity.Property(item => item.VehicleId).HasMaxLength(64);
+            entity.Property(item => item.HomeDockId).HasMaxLength(64);
+            entity.Property(item => item.Type).HasConversion<string>().HasMaxLength(32);
+            entity.Property(item => item.Status).HasConversion<string>().HasMaxLength(32);
+            entity.Property(item => item.ConcurrencyToken).IsRowVersion();
+            entity.HasIndex(item => item.VehicleId);
+            entity.HasIndex(item => item.VehicleId)
+                .IsUnique()
+                .HasFilter("\"Status\" = 'Active'");
+            entity.HasMany(item => item.Waypoints)
+                .WithOne()
+                .HasForeignKey(item => item.MissionDefinitionId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<MissionWaypointEntity>(entity =>
+        {
+            entity.ToTable("mission_waypoints");
+            entity.HasKey(item => item.Id);
+            entity.Property(item => item.Location).HasColumnType("geography (point, 4326)");
+            entity.HasIndex(item => new { item.MissionDefinitionId, item.Sequence }).IsUnique();
+            entity.HasIndex(item => item.Location).HasMethod("gist");
+        });
+
+        modelBuilder.Entity<MissionExecutionEntity>(entity =>
+        {
+            entity.ToTable("mission_executions");
+            entity.HasKey(item => item.Id);
+            entity.Property(item => item.Type).HasConversion<string>().HasMaxLength(32);
+            entity.Property(item => item.VehicleId).HasMaxLength(64);
+            entity.Property(item => item.HomeDockId).HasMaxLength(64);
+            entity.Property(item => item.Status).HasConversion<string>().HasMaxLength(32);
+            entity.Property(item => item.FailureCode).HasMaxLength(64);
+            entity.Property(item => item.FailureMessage).HasMaxLength(2000);
+            entity.Property(item => item.ConcurrencyToken).IsRowVersion();
+            entity.HasIndex(item => item.VehicleId);
+            entity.HasIndex(item => item.VehicleId)
+                .IsUnique()
+                .HasFilter("\"Status\" NOT IN ('Completed', 'Cancelled', 'Failed', 'Aborted')");
+            entity.HasMany(item => item.WaypointSnapshot)
+                .WithOne()
+                .HasForeignKey(item => item.MissionExecutionId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<MissionExecutionWaypointEntity>(entity =>
+        {
+            entity.ToTable("mission_execution_waypoints");
+            entity.HasKey(item => item.Id);
+            entity.Property(item => item.Location).HasColumnType("geography (point, 4326)");
+            entity.HasIndex(item => new { item.MissionExecutionId, item.Sequence }).IsUnique();
+            entity.HasIndex(item => item.Location).HasMethod("gist");
+        });
+
+        modelBuilder.Entity<VehicleCommandEntity>(entity =>
+        {
+            entity.ToTable("vehicle_commands");
+            entity.HasKey(item => item.Id);
+            entity.Property(item => item.VehicleId).HasMaxLength(64);
+            entity.Property(item => item.Type).HasMaxLength(64);
+            entity.Property(item => item.IdempotencyKey).HasMaxLength(200);
+            entity.Property(item => item.Status).HasConversion<string>().HasMaxLength(32);
+            entity.Property(item => item.Message).HasMaxLength(2000);
+            entity.Property(item => item.ConcurrencyToken).IsRowVersion();
+            entity.HasIndex(item => new { item.VehicleId, item.Type, item.IdempotencyKey }).IsUnique();
+            entity.HasIndex(item => item.MissionExecutionId);
+            entity.HasIndex(item => item.CreatedAt);
+        });
+
+        modelBuilder.Entity<TrafficAlertEntity>(entity =>
+        {
+            entity.ToTable("traffic_alerts");
+            entity.HasKey(item => item.Id);
+            entity.Property(item => item.Code).HasMaxLength(64);
+            entity.Property(item => item.Title).HasMaxLength(200);
+            entity.Property(item => item.Description).HasMaxLength(2000);
+            entity.Property(item => item.Type).HasConversion<string>().HasMaxLength(64);
+            entity.Property(item => item.Severity).HasConversion<string>().HasMaxLength(32);
+            entity.Property(item => item.Status).HasConversion<string>().HasMaxLength(32);
+            entity.Property(item => item.Location).HasColumnType("geography (point, 4326)");
+            entity.Property(item => item.RoadSegment).HasMaxLength(200);
+            entity.Property(item => item.Direction).HasMaxLength(120);
+            entity.Property(item => item.Lane).HasMaxLength(64);
+            entity.Property(item => item.KilometerMarker).HasMaxLength(64);
+            entity.Property(item => item.SourceType).HasConversion<string>().HasMaxLength(32);
+            entity.Property(item => item.SourceId).HasMaxLength(120);
+            entity.Property(item => item.ConcurrencyToken).IsRowVersion();
+            entity.HasIndex(item => item.Code).IsUnique();
+            entity.HasIndex(item => item.Status);
+            entity.HasIndex(item => item.DetectedAt);
+            entity.HasIndex(item => item.Location).HasMethod("gist");
+        });
+    }
+}

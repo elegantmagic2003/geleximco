@@ -235,7 +235,7 @@ th, td { padding: 10px 14px; border-bottom: 1px solid var(--line); }
 .empty-table { padding: 24px; text-align: center; color: var(--muted); }
 .command-status { display: inline-block; padding: 3px 6px; border: 1px solid var(--line); font: 650 8px ui-monospace, SFMono-Regular, Consolas, monospace; }
 .command-status.completed { color: var(--cyan); border-color: rgba(66, 217, 203, .28); }
-.command-status.accepted, .command-status.executing { color: var(--amber); border-color: rgba(243, 184, 92, .28); }
+.command-status.accepted, .command-status.executing, .command-status.cancelled { color: var(--amber); border-color: rgba(243, 184, 92, .28); }
 .command-status.failed, .command-status.rejected { color: var(--red); border-color: rgba(240, 109, 113, .28); }
 
 .mission-planner { padding-top: 18px; display: grid; gap: 14px; }
@@ -380,7 +380,7 @@ th, td { padding: 10px 14px; border-bottom: 1px solid var(--line); }
 .execution-table tbody tr:hover, .execution-table tbody tr.selected { background: rgba(66, 217, 203, .055); }
 .execution-table td:first-child { color: #a7c0c9; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
 .execution-status { display: inline-block; padding: 3px 6px; color: var(--muted); border: 1px solid var(--line); font: 650 8px ui-monospace, SFMono-Regular, Consolas, monospace; }
-.execution-status.status-executing, .execution-status.status-returning, .execution-status.status-landing { color: var(--amber); border-color: rgba(243, 184, 92, .3); }
+.execution-status.status-executing, .execution-status.status-aborting, .execution-status.status-returning, .execution-status.status-landing { color: var(--amber); border-color: rgba(243, 184, 92, .3); }
 .execution-status.status-completed { color: var(--cyan); border-color: rgba(66, 217, 203, .3); }
 .execution-status.status-failed, .execution-status.status-aborted { color: var(--red); border-color: rgba(240, 109, 113, .3); }
 .execution-detail .definition-list { padding: 8px 14px; }

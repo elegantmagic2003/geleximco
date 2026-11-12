@@ -14,6 +14,7 @@ public sealed class InMemoryMissionExecutionService : IMissionExecutionService
     ];
 
     private readonly ConcurrentDictionary<Guid, MissionExecution> _executions = new();
+    private readonly object _createSync = new();
 
     public IReadOnlyCollection<MissionExecution> GetExecutions(string? vehicleId = null) =>
         _executions.Values
@@ -34,33 +35,36 @@ public sealed class InMemoryMissionExecutionService : IMissionExecutionService
 
     public MissionExecution Create(MissionDefinition definition)
     {
-        if (GetActiveExecution(definition.VehicleId) is not null)
+        lock (_createSync)
         {
-            throw new InvalidOperationException(
-                $"Vehicle '{definition.VehicleId}' already has an active mission execution.");
-        }
+            if (GetActiveExecution(definition.VehicleId) is not null)
+            {
+                throw new InvalidOperationException(
+                    $"Vehicle '{definition.VehicleId}' already has an active mission execution.");
+            }
 
-        var now = DateTimeOffset.UtcNow;
-        var execution = new MissionExecution(
-            Guid.NewGuid(),
-            definition.Id,
-            definition.Version,
-            definition.Type,
-            definition.VehicleId,
-            definition.HomeDockId,
-            definition.Waypoints.Select(waypoint => waypoint with { }).ToArray(),
-            MissionExecutionStatus.Created,
-            null,
-            null,
-            0,
-            now,
-            now,
-            null,
-            null,
-            null,
-            null);
-        _executions[execution.Id] = execution;
-        return execution;
+            var now = DateTimeOffset.UtcNow;
+            var execution = new MissionExecution(
+                Guid.NewGuid(),
+                definition.Id,
+                definition.Version,
+                definition.Type,
+                definition.VehicleId,
+                definition.HomeDockId,
+                definition.Waypoints.Select(waypoint => waypoint with { }).ToArray(),
+                MissionExecutionStatus.Created,
+                null,
+                null,
+                0,
+                now,
+                now,
+                null,
+                null,
+                null,
+                null);
+            _executions[execution.Id] = execution;
+            return execution;
+        }
     }
 
     public MissionExecution AttachCommand(Guid executionId, Guid commandId) =>
@@ -80,6 +84,17 @@ public sealed class InMemoryMissionExecutionService : IMissionExecutionService
         double? progressPercent = null) =>
         Update(executionId, current =>
         {
+            if (TerminalStatuses.Contains(current.Status))
+            {
+                return current;
+            }
+
+            if (current.Status == MissionExecutionStatus.Aborting &&
+                status is not MissionExecutionStatus.Aborted and not MissionExecutionStatus.Failed)
+            {
+                return current;
+            }
+
             var now = DateTimeOffset.UtcNow;
             var isStarted = status is MissionExecutionStatus.Starting or
                 MissionExecutionStatus.Executing or

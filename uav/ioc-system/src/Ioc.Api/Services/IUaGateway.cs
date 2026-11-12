@@ -12,6 +12,7 @@ public interface IUaGateway
     DockTelemetry? GetDockTelemetry(string dockId);
     IReadOnlyCollection<AvailableCommand> GetAvailableCommands(string vehicleId);
     IReadOnlyCollection<VehicleCommand> GetCommands(string? vehicleId = null);
+    VehicleCommand? GetCommandByIdempotency(string vehicleId, string type, string idempotencyKey);
     Task<VehicleCommand> SendCommandAsync(
         string vehicleId,
         string commandType,

@@ -1,4 +1,22 @@
 services:
+  database:
+    image: postgis/postgis:17-3.5
+    container_name: ioc-database
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ioc
+      POSTGRES_USER: ioc
+      POSTGRES_PASSWORD: ioc_dev_password
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ioc -d ioc"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    volumes:
+      - ioc-database-data:/var/lib/postgresql/data
+
   media-gateway:
     image: bluenviron/mediamtx:1.21.3
     container_name: ioc-media-gateway
@@ -13,4 +31,7 @@ services:
       - "127.0.0.1:9998:9998"
     volumes:
       - ./infrastructure/media/mediamtx.yml:/mediamtx.yml:ro
+
+volumes:
+  ioc-database-data:
 
