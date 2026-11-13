@@ -175,6 +175,13 @@ public sealed class DatabaseMissionService(
             item.UpdatedAt = now;
         }
 
+        // Flush deactivations first. PostgreSQL checks the partial unique index
+        // per statement, while EF does not guarantee that these updates are
+        // ordered before activating the new definition in a single batch.
+        // Both saves remain atomic because they share the serializable transaction.
+        if (previous.Length > 0)
+            SaveWithConcurrency(db, "Active mission was changed by another request.");
+
         current.Status = MissionDefinitionStatus.Active;
         current.UpdatedAt = now;
         SaveWithConcurrency(db, "Active mission was changed by another request.");

@@ -485,6 +485,42 @@ function VehicleDetail({
         </div>
       </section>
 
+      <section className="panel command-card command-panel">
+        <div className="card-heading">
+          <div><span className="eyebrow">CONTEXTUAL CONTROL</span><h3>Lệnh khả dụng</h3></div>
+          <span className="sim-chip">SIMULATOR</span>
+        </div>
+        <div className="active-route-control">
+          <div>
+            <span>ACTIVE PATROL ROUTE</span>
+            <strong>{activeMission?.name ?? "Chưa set tuyến tuần tra"}</strong>
+            <small>{activeMission ? `${activeMission.waypoints.length} waypoint · v${activeMission.version}` : "Tạo và set tuyến trong Mission Planner"}</small>
+          </div>
+          <button disabled={!canStartMission || pendingCommand !== null} onClick={onStartMission}>
+            {pendingCommand === "START_MISSION" ? "Đang bắt đầu..." : "Start Mission"}
+          </button>
+        </div>
+        {availableCommands.length > 0 ? (
+          <div className="available-commands">
+            {availableCommands.map((command) => (
+              <button
+                key={command.type}
+                className={`command-button command-${command.type.toLowerCase()}`}
+                disabled={pendingCommand !== null}
+                onClick={() => onCommand(command)}
+              >
+                <small>{command.type}</small>
+                <strong>{pendingCommand === command.type ? "Đang gửi..." : command.displayName}</strong>
+                {command.requiresConfirmation && <span>Xác nhận bắt buộc</span>}
+              </button>
+            ))}
+          </div>
+        ) : (
+          <p className="empty-copy">Không có lệnh phù hợp với trạng thái hiện tại.</p>
+        )}
+        <p className="control-note">Danh sách này do backend xác định từ trạng thái UAV, không phải nút lệnh cố định trên giao diện.</p>
+      </section>
+
       <section className="telemetry-metrics">
         <MetricCard label="BATTERY" value={formatNumber(telemetry.batteryPercent, 1)} unit="%" detail={telemetry.remainingFlightTimeSeconds ? `${Math.ceil(telemetry.remainingFlightTimeSeconds / 60)} min remaining` : "Estimate unavailable"} />
         <MetricCard label="ALTITUDE" value={formatNumber(telemetry.altitudeMeters, 1)} unit="m" detail={telemetry.inAir ? "AGL từ UA" : "Ground"} />
@@ -548,55 +584,6 @@ function VehicleDetail({
           ]} />
         </article>
 
-        <article className="panel info-card command-card">
-          <div className="card-heading">
-            <div><span className="eyebrow">CONTEXTUAL CONTROL</span><h3>Lệnh khả dụng</h3></div>
-            <span className="sim-chip">SIMULATOR</span>
-          </div>
-          <div className="active-route-control">
-            <div>
-              <span>ACTIVE PATROL ROUTE</span>
-              <strong>{activeMission?.name ?? "Chưa set tuyến tuần tra"}</strong>
-              <small>{activeMission ? `${activeMission.waypoints.length} waypoint · v${activeMission.version}` : "Tạo và set tuyến trong Mission Planner"}</small>
-            </div>
-            <button disabled={!canStartMission || pendingCommand !== null} onClick={onStartMission}>
-              {pendingCommand === "START_MISSION" ? "Đang bắt đầu..." : "Start Mission"}
-            </button>
-          </div>
-          {availableCommands.length > 0 ? (
-            <div className="available-commands">
-              {availableCommands.map((command) => (
-                <button
-                  key={command.type}
-                  className={`command-button command-${command.type.toLowerCase()}`}
-                  disabled={pendingCommand !== null}
-                  onClick={() => onCommand(command)}
-                >
-                  <small>{command.type}</small>
-                  <strong>{pendingCommand === command.type ? "Đang gửi..." : command.displayName}</strong>
-                  {command.requiresConfirmation && <span>Xác nhận bắt buộc</span>}
-                </button>
-              ))}
-            </div>
-          ) : (
-            <p className="empty-copy">Không có lệnh phù hợp với trạng thái hiện tại.</p>
-          )}
-          <p className="control-note">Danh sách này do backend xác định từ trạng thái UAV, không phải nút lệnh cố định trên giao diện.</p>
-        </article>
-      </section>
-
-      <section className="panel compatibility-panel">
-        <div className="section-heading">
-          <div><span className="eyebrow">MISSION POLICY</span><h3>Chu trình vận hành cố định</h3></div>
-          <span className="muted">Không hỗ trợ bay chuyển Dock</span>
-        </div>
-        <div className="mission-policy">
-          <div><span>01</span><strong>Cất cánh</strong><small>Từ {homeDock?.id ?? "Home Dock"}</small></div>
-          <i>→</i>
-          <div><span>02</span><strong>Thực hiện mission</strong><small>Bay lần lượt theo waypoint</small></div>
-          <i>→</i>
-          <div><span>03</span><strong>Tự động quay về</strong><small>Hạ cánh tại đúng Home Dock</small></div>
-        </div>
       </section>
 
       <CommandLog commands={commands} />

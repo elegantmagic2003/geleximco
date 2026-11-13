@@ -4,6 +4,8 @@ import {
   Cartesian2,
   Cartesian3,
   Color,
+  ConstantPositionProperty,
+  ConstantProperty,
   createGooglePhotorealistic3DTileset,
   createOsmBuildingsAsync,
   HeightReference,
@@ -84,6 +86,12 @@ export default function CesiumMissionView({
   const viewerRef = useRef<Viewer | null>(null);
   const hasPositionedCameraRef = useRef(false);
   const [sceneStatus, setSceneStatus] = useState("ĐANG TẢI GOOGLE PHOTOREALISTIC 3D");
+  const sceneDataRef = useRef({ vehicles, vehicleTelemetry, homeDock, selectedVehicleId });
+  sceneDataRef.current = { vehicles, vehicleTelemetry, homeDock, selectedVehicleId };
+  const vehicleIdsKey = vehicles.map((vehicle) => vehicle.id).join("|");
+  const dockGeometryKey = docks
+    .map((dock) => `${dock.id}:${dock.latitude}:${dock.longitude}:${dock.ellipsoidHeightMeters}:${dock.online}`)
+    .join("|");
 
   useEffect(() => {
     if (!containerRef.current || viewerRef.current) return;
@@ -108,8 +116,20 @@ export default function CesiumMissionView({
       timeline: false,
       terrain: Terrain.fromWorldTerrain(),
     });
+    viewer.resolutionScale = 1;
     viewer.scene.globe.depthTestAgainstTerrain = true;
     viewer.scene.globe.enableLighting = true;
+    const managedTilesets: Array<{ maximumScreenSpaceError: number }> = [];
+    const lowerDetailWhileMoving = () => {
+      viewer.resolutionScale = 0.85;
+      managedTilesets.forEach((tileset) => { tileset.maximumScreenSpaceError = 24; });
+    };
+    const restoreDetailAfterMoving = () => {
+      viewer.resolutionScale = 1;
+      managedTilesets.forEach((tileset) => { tileset.maximumScreenSpaceError = 16; });
+    };
+    viewer.camera.moveStart.addEventListener(lowerDetailWhileMoving);
+    viewer.camera.moveEnd.addEventListener(restoreDetailAfterMoving);
     const cameraController = viewer.scene.screenSpaceCameraController;
     cameraController.enableRotate = true;
     cameraController.enableTranslate = true;
@@ -117,6 +137,9 @@ export default function CesiumMissionView({
     cameraController.enableLook = true;
     cameraController.enableZoom = true;
     cameraController.minimumZoomDistance = 3;
+    cameraController.inertiaSpin = 0.7;
+    cameraController.inertiaTranslate = 0.7;
+    cameraController.inertiaZoom = 0.7;
     cameraController.rotateEventTypes = CameraEventType.LEFT_DRAG;
     cameraController.tiltEventTypes = [CameraEventType.RIGHT_DRAG, CameraEventType.MIDDLE_DRAG];
     cameraController.zoomEventTypes = [CameraEventType.WHEEL, CameraEventType.PINCH];
@@ -137,7 +160,7 @@ export default function CesiumMissionView({
           },
           {
             dynamicScreenSpaceError: true,
-            maximumScreenSpaceError: 12,
+            maximumScreenSpaceError: 16,
             showCreditsOnScreen: true,
           },
         );
@@ -147,6 +170,7 @@ export default function CesiumMissionView({
         }
 
         viewer.scene.primitives.add(tileset);
+        managedTilesets.push(tileset);
         // Photorealistic tiles already contain both terrain and surface imagery.
         viewer.scene.globe.show = false;
         if (viewer.scene.skyAtmosphere) viewer.scene.skyAtmosphere.show = true;
@@ -171,7 +195,9 @@ export default function CesiumMissionView({
           return;
         }
 
+        buildings.maximumScreenSpaceError = 16;
         viewer.scene.primitives.add(buildings);
+        managedTilesets.push(buildings);
         setSceneStatus(
           googleLoaded
             ? `GOOGLE IMAGERY + OSM 3D BUILDINGS${googleMapsApiKey || token ? "" : " · EVALUATION TOKEN"}`
@@ -192,10 +218,41 @@ export default function CesiumMissionView({
     // development. Deferring the request lets the probe mount cancel before
     // Cesium starts fetching the same cached ion Resource twice.
     const loadTimer = window.setTimeout(() => void loadRealWorldScene(), 0);
+    let lastRenderedTelemetry = sceneDataRef.current.vehicleTelemetry;
+    const telemetryRenderTimer = window.setInterval(() => {
+      const sceneData = sceneDataRef.current;
+      if (sceneData.vehicleTelemetry === lastRenderedTelemetry || viewer.isDestroyed()) return;
+      lastRenderedTelemetry = sceneData.vehicleTelemetry;
+      const homeEllipsoidHeight = sceneData.homeDock?.ellipsoidHeightMeters ?? 0;
+
+      sceneData.vehicles.forEach((vehicle) => {
+        const telemetry = sceneData.vehicleTelemetry[vehicle.id];
+        const entity = viewer.entities.getById(`vehicle-${vehicle.id}`);
+        if (!telemetry || !entity) return;
+
+        entity.position = new ConstantPositionProperty(Cartesian3.fromDegrees(
+          telemetry.longitude,
+          telemetry.latitude,
+          telemetry.altitudeReference === "Wgs84Ellipsoid" && telemetry.ellipsoidHeightMeters !== undefined
+            ? telemetry.ellipsoidHeightMeters
+            : entityHeight(telemetry.altitudeMeters, telemetry.altitudeReference, homeEllipsoidHeight),
+        ));
+        if (entity.label) {
+          entity.label.text = new ConstantProperty(
+            `${vehicle.id} · ${telemetry.altitudeMeters.toFixed(0)} m ${telemetry.altitudeReference.toUpperCase()}`,
+          );
+          entity.label.heightReference = new ConstantProperty(heightReference(telemetry.altitudeReference));
+        }
+        if (entity.point) {
+          entity.point.heightReference = new ConstantProperty(heightReference(telemetry.altitudeReference));
+        }
+      });
+    }, 200);
 
     return () => {
       disposed = true;
       window.clearTimeout(loadTimer);
+      window.clearInterval(telemetryRenderTimer);
       viewer.destroy();
       viewerRef.current = null;
       hasPositionedCameraRef.current = false;
@@ -364,7 +421,7 @@ export default function CesiumMissionView({
       });
       hasPositionedCameraRef.current = true;
     }
-  }, [alerts, docks, homeDock, selectedVehicleId, vehicleTelemetry, vehicles, visibleLayers, waypoints]);
+  }, [alerts, dockGeometryKey, homeDock?.id, selectedVehicleId, vehicleIdsKey, visibleLayers, waypoints]);
 
   return (
     <div className="cesium-mission-view">
