@@ -7,6 +7,8 @@ public sealed class IocDbContext(DbContextOptions<IocDbContext> options) : DbCon
 {
     public DbSet<VehicleEntity> Vehicles => Set<VehicleEntity>();
     public DbSet<DockEntity> Docks => Set<DockEntity>();
+    public DbSet<VehicleTelemetrySnapshotEntity> VehicleTelemetrySnapshots => Set<VehicleTelemetrySnapshotEntity>();
+    public DbSet<DockTelemetrySnapshotEntity> DockTelemetrySnapshots => Set<DockTelemetrySnapshotEntity>();
     public DbSet<MissionDefinitionEntity> MissionDefinitions => Set<MissionDefinitionEntity>();
     public DbSet<MissionWaypointEntity> MissionWaypoints => Set<MissionWaypointEntity>();
     public DbSet<MissionExecutionEntity> MissionExecutions => Set<MissionExecutionEntity>();
@@ -48,6 +50,30 @@ public sealed class IocDbContext(DbContextOptions<IocDbContext> options) : DbCon
             entity.HasIndex(item => item.Location).HasMethod("gist");
         });
 
+        modelBuilder.Entity<VehicleTelemetrySnapshotEntity>(entity =>
+        {
+            entity.ToTable("vehicle_telemetry_snapshots");
+            entity.HasKey(item => item.VehicleId);
+            entity.Property(item => item.VehicleId).HasMaxLength(64);
+            entity.Property(item => item.Payload).HasColumnType("jsonb");
+            entity.HasOne<VehicleEntity>()
+                .WithOne()
+                .HasForeignKey<VehicleTelemetrySnapshotEntity>(item => item.VehicleId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<DockTelemetrySnapshotEntity>(entity =>
+        {
+            entity.ToTable("dock_telemetry_snapshots");
+            entity.HasKey(item => item.DockId);
+            entity.Property(item => item.DockId).HasMaxLength(64);
+            entity.Property(item => item.Payload).HasColumnType("jsonb");
+            entity.HasOne<DockEntity>()
+                .WithOne()
+                .HasForeignKey<DockTelemetrySnapshotEntity>(item => item.DockId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
         modelBuilder.Entity<MissionDefinitionEntity>(entity =>
         {
             entity.ToTable("mission_definitions");
@@ -73,6 +99,7 @@ public sealed class IocDbContext(DbContextOptions<IocDbContext> options) : DbCon
             entity.ToTable("mission_waypoints");
             entity.HasKey(item => item.Id);
             entity.Property(item => item.Location).HasColumnType("geography (point, 4326)");
+            entity.Property(item => item.AltitudeReference).HasConversion<string>().HasMaxLength(32);
             entity.HasIndex(item => new { item.MissionDefinitionId, item.Sequence }).IsUnique();
             entity.HasIndex(item => item.Location).HasMethod("gist");
         });
@@ -103,6 +130,7 @@ public sealed class IocDbContext(DbContextOptions<IocDbContext> options) : DbCon
             entity.ToTable("mission_execution_waypoints");
             entity.HasKey(item => item.Id);
             entity.Property(item => item.Location).HasColumnType("geography (point, 4326)");
+            entity.Property(item => item.AltitudeReference).HasConversion<string>().HasMaxLength(32);
             entity.HasIndex(item => new { item.MissionExecutionId, item.Sequence }).IsUnique();
             entity.HasIndex(item => item.Location).HasMethod("gist");
         });

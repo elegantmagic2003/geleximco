@@ -14,6 +14,14 @@ public enum VehicleFlightState
     Fault
 }
 
+public enum AltitudeReference
+{
+    RelativeToHome,
+    RelativeToTerrain,
+    MeanSeaLevel,
+    Wgs84Ellipsoid
+}
+
 public enum CommandStatus
 {
     Created,
@@ -137,6 +145,7 @@ public sealed record DockSummary(
     DateTimeOffset LastSeenAt,
     double Latitude,
     double Longitude,
+    double EllipsoidHeightMeters,
     string PairedVehicleId,
     string? OccupiedVehicleId);
 
@@ -150,6 +159,16 @@ public sealed record VehicleTelemetry
     public required double Latitude { get; init; }
     public required double Longitude { get; init; }
     public required double AltitudeMeters { get; init; }
+    public AltitudeReference AltitudeReference { get; init; } = AltitudeReference.RelativeToHome;
+    public double? EllipsoidHeightMeters { get; init; }
+    public double? AmslAltitudeMeters { get; init; }
+    public double? TerrainElevationMeters { get; init; }
+    public double? TerrainClearanceMeters { get; init; }
+    public double? VerticalSpeedMetersPerSecond { get; init; }
+    public double? PitchDegrees { get; init; }
+    public double? RollDegrees { get; init; }
+    public double? HorizontalAccuracyMeters { get; init; }
+    public double? VerticalAccuracyMeters { get; init; }
     public required double GroundSpeedMetersPerSecond { get; init; }
     public required double HeadingDegrees { get; init; }
     public required double BatteryPercent { get; init; }

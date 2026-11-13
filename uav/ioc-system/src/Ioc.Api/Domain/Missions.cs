@@ -33,6 +33,7 @@ public sealed record MissionWaypointInput(
     double Latitude,
     double Longitude,
     double AltitudeMeters,
+    AltitudeReference AltitudeReference,
     double SpeedMetersPerSecond,
     int HoldSeconds);
 
@@ -41,6 +42,7 @@ public sealed record MissionWaypoint(
     double Latitude,
     double Longitude,
     double AltitudeMeters,
+    AltitudeReference AltitudeReference,
     double SpeedMetersPerSecond,
     int HoldSeconds);
 

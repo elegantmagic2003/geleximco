@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import {
   Map as MapLibreMap,
   Marker,
@@ -11,6 +11,7 @@ import "maplibre-gl/dist/maplibre-gl.css";
 import { createMission, createTrafficAlert, getMissions, getTrafficAlerts, setActiveMission, updateMission, validateMission } from "./api";
 import type {
   AlertSeverity,
+  AltitudeReference,
   DockSummary,
   MissionDefinition,
   MissionType,
@@ -26,10 +27,13 @@ import type {
 
 type ManualAlertDraft = SaveTrafficAlertRequest;
 
+const CesiumMissionView = lazy(() => import("./CesiumMissionView"));
+
 const defaultWaypoint = (latitude: number, longitude: number): MissionWaypointInput => ({
   latitude,
   longitude,
   altitudeMeters: 80,
+  altitudeReference: "RelativeToHome",
   speedMetersPerSecond: 12,
   holdSeconds: 0,
 });
@@ -102,6 +106,7 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [mapLoaded, setMapLoaded] = useState(false);
+  const [mapViewMode, setMapViewMode] = useState<"2d" | "3d">("2d");
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
   const mapReadyRef = useRef(false);
@@ -242,7 +247,7 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
   }, [alerts, docks, homeDock?.id, mapLoaded, vehicleTelemetry, vehicles, visibleLayers]);
 
   useEffect(() => {
-    if (!mapContainerRef.current || mapRef.current) return;
+    if (mapViewMode !== "2d" || !mapContainerRef.current || mapRef.current) return;
     const initialDock = docks[0];
     const map = new MapLibreMap({
       container: mapContainerRef.current,
@@ -305,8 +310,9 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
       map.remove();
       mapRef.current = null;
       mapReadyRef.current = false;
+      setMapLoaded(false);
     };
-  }, []);
+  }, [mapViewMode]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -466,10 +472,11 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
     setMissionId(mission.id);
     setMissionName(mission.name);
     setMissionType(mission.type);
-    setWaypoints(mission.waypoints.map(({ latitude, longitude, altitudeMeters, speedMetersPerSecond, holdSeconds }) => ({
+    setWaypoints(mission.waypoints.map(({ latitude, longitude, altitudeMeters, altitudeReference, speedMetersPerSecond, holdSeconds }) => ({
       latitude,
       longitude,
       altitudeMeters,
+      altitudeReference,
       speedMetersPerSecond,
       holdSeconds,
     })));
@@ -593,13 +600,32 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
               <button className={visibleLayers.docks ? "active" : ""} onClick={() => toggleLayer("docks")}>Dock</button>
               <button className={visibleLayers.alerts ? "active" : ""} onClick={() => toggleLayer("alerts")}>Cảnh báo</button>
             </div>
+            <div className="map-view-toggle" aria-label="Chế độ hiển thị bản đồ">
+              <button className={mapViewMode === "2d" ? "active" : ""} onClick={() => setMapViewMode("2d")}>2D</button>
+              <button className={mapViewMode === "3d" ? "active" : ""} onClick={() => { setMapViewMode("3d"); setAddMode(false); setAlertCreateMode(false); }}>3D</button>
+            </div>
             <div className="map-mode-toggle">
               <button className={!addMode && !alertCreateMode && !manualAlertDraft ? "active" : ""} onClick={() => { setAddMode(false); setAlertCreateMode(false); }}>Theo dõi</button>
-              <button disabled={isReadOnly} className={addMode ? "active" : ""} onClick={() => { setAddMode(true); setAlertCreateMode(false); }}>+ Waypoint</button>
-              <button className={alertCreateMode || manualAlertDraft ? "active alert-mode" : "alert-mode"} onClick={beginManualAlert}>+ Cảnh báo</button>
+              <button disabled={isReadOnly || mapViewMode === "3d"} className={addMode ? "active" : ""} onClick={() => { setAddMode(true); setAlertCreateMode(false); }}>+ Waypoint</button>
+              <button disabled={mapViewMode === "3d"} className={alertCreateMode || manualAlertDraft ? "active alert-mode" : "alert-mode"} onClick={beginManualAlert}>+ Cảnh báo</button>
             </div>
           </div>
-          <div ref={mapContainerRef} className={`mission-map ${addMode ? "adding" : ""} ${alertCreateMode ? "alerting" : ""}`} />
+          {mapViewMode === "2d" ? (
+            <div ref={mapContainerRef} className={`mission-map ${addMode ? "adding" : ""} ${alertCreateMode ? "alerting" : ""}`} />
+          ) : (
+            <Suspense fallback={<div className="cesium-loading">Đang khởi tạo bản đồ 3D...</div>}>
+              <CesiumMissionView
+                vehicles={vehicles}
+                docks={docks}
+                alerts={alerts}
+                vehicleTelemetry={vehicleTelemetry}
+                waypoints={waypoints}
+                homeDock={homeDock}
+                selectedVehicleId={vehicleId}
+                visibleLayers={visibleLayers}
+              />
+            </Suspense>
+          )}
           {manualAlertDraft && (
             <article className="map-alert-card manual-alert-form">
               <div className="map-alert-heading">
@@ -713,6 +739,7 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
                 </div>
                 <div className="waypoint-fields">
                   <label><span>ĐỘ CAO (m)</span><input disabled={isReadOnly} type="number" min="10" max="500" value={waypoint.altitudeMeters} onChange={(event) => updateWaypoint(index, { altitudeMeters: Number(event.target.value) })} /></label>
+                  <label><span>HỆ QUY CHIẾU</span><select disabled={isReadOnly} value={waypoint.altitudeReference} onChange={(event) => updateWaypoint(index, { altitudeReference: event.target.value as AltitudeReference })}><option value="RelativeToHome">So với Home</option><option value="RelativeToTerrain">So với địa hình</option><option value="MeanSeaLevel">MSL</option></select></label>
                   <label><span>TỐC ĐỘ (m/s)</span><input disabled={isReadOnly} type="number" min="1" max="30" value={waypoint.speedMetersPerSecond} onChange={(event) => updateWaypoint(index, { speedMetersPerSecond: Number(event.target.value) })} /></label>
                   <label><span>GIỮ (giây)</span><input disabled={isReadOnly} type="number" min="0" max="600" value={waypoint.holdSeconds} onChange={(event) => updateWaypoint(index, { holdSeconds: Number(event.target.value) })} /></label>
                 </div>

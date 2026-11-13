@@ -1,4 +1,5 @@
 using Ioc.Api.Domain;
+using Ioc.Api.Services;
 using Microsoft.EntityFrameworkCore;
 
 namespace Ioc.Api.Persistence;
@@ -54,6 +55,28 @@ public static class DatabaseInitializer
                 Dock("Q20-DOCK-04", "Dock Maintenance", "DOCK-GX-0004", "1.8.4-sim", "Q20N-04", 20.98390, 105.84810, false));
         }
 
+        if (!await db.VehicleTelemetrySnapshots.AnyAsync(cancellationToken))
+        {
+            db.VehicleTelemetrySnapshots.AddRange(SimulatorSeedData.Vehicles(now).Select(item =>
+                new VehicleTelemetrySnapshotEntity
+                {
+                    VehicleId = item.VehicleId,
+                    Payload = DatabaseSimulatorStateStore.Serialize(item),
+                    UpdatedAt = item.Timestamp
+                }));
+        }
+
+        if (!await db.DockTelemetrySnapshots.AnyAsync(cancellationToken))
+        {
+            db.DockTelemetrySnapshots.AddRange(SimulatorSeedData.Docks(now).Select(item =>
+                new DockTelemetrySnapshotEntity
+                {
+                    DockId = item.DockId,
+                    Payload = DatabaseSimulatorStateStore.Serialize(item),
+                    UpdatedAt = item.Timestamp
+                }));
+        }
+
         if (!await db.TrafficAlerts.AnyAsync(cancellationToken))
         {
             db.TrafficAlerts.AddRange(
@@ -82,6 +105,34 @@ public static class DatabaseInitializer
         }
 
         await db.SaveChangesAsync(cancellationToken);
+
+        foreach (var snapshot in await db.VehicleTelemetrySnapshots.ToArrayAsync(cancellationToken))
+        {
+            var telemetry = DatabaseSimulatorStateStore.Deserialize<VehicleTelemetry>(snapshot.Payload);
+            var interruptedInFlightState = telemetry.FlightState is
+                VehicleFlightState.TakingOff or
+                VehicleFlightState.Mission or
+                VehicleFlightState.Returning or
+                VehicleFlightState.Landing;
+            if (!interruptedInFlightState && telemetry.ActiveMissionExecutionId is null)
+            {
+                continue;
+            }
+
+            var reconciled = telemetry with
+            {
+                Timestamp = now,
+                FlightState = telemetry.InAir ? VehicleFlightState.Holding : VehicleFlightState.Standby,
+                GroundSpeedMetersPerSecond = 0,
+                ActiveMissionExecutionId = null,
+                CurrentWaypointSequence = null,
+                MissionProgressPercent = null
+            };
+            snapshot.Payload = DatabaseSimulatorStateStore.Serialize(reconciled);
+            snapshot.UpdatedAt = now;
+        }
+
+        await db.SaveChangesAsync(cancellationToken);
     }
 
     private static VehicleEntity Vehicle(
@@ -107,6 +158,7 @@ public static class DatabaseInitializer
         FirmwareVersion = firmware,
         PairedVehicleId = vehicleId,
         Location = PersistenceMapper.Point(latitude, longitude),
+        EllipsoidHeightMeters = 0,
         Enabled = enabled
     };
 

@@ -79,6 +79,11 @@ public sealed class InMemoryMissionService : IMissionService
                 errors.Add($"Waypoint {displayIndex} altitude must be between 10 and 500 meters in the simulator.");
             }
 
+            if (waypoint.AltitudeReference is AltitudeReference.Wgs84Ellipsoid)
+            {
+                errors.Add($"Waypoint {displayIndex} must use MSL, relative-to-home, or terrain-relative altitude.");
+            }
+
             if (waypoint.SpeedMetersPerSecond is < 1 or > 30)
             {
                 errors.Add($"Waypoint {displayIndex} speed must be between 1 and 30 m/s in the simulator.");
@@ -176,6 +181,7 @@ public sealed class InMemoryMissionService : IMissionService
                 waypoint.Latitude,
                 waypoint.Longitude,
                 waypoint.AltitudeMeters,
+                waypoint.AltitudeReference,
                 waypoint.SpeedMetersPerSecond,
                 waypoint.HoldSeconds)).ToArray());
         ThrowIfInvalid(Validate(request));
@@ -207,6 +213,7 @@ public sealed class InMemoryMissionService : IMissionService
             waypoint.Latitude,
             waypoint.Longitude,
             waypoint.AltitudeMeters,
+            waypoint.AltitudeReference,
             waypoint.SpeedMetersPerSecond,
             waypoint.HoldSeconds)).ToArray();
 

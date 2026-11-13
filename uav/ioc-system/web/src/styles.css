@@ -244,9 +244,9 @@ th, td { padding: 10px 14px; border-bottom: 1px solid var(--line); }
 .mission-toolbar-fields { display: flex; align-items: end; gap: 8px; }
 .mission-toolbar-fields label { display: grid; gap: 5px; }
 .mission-toolbar-fields label > span, .field > span, .waypoint-fields label > span { color: var(--muted); font: 600 8px ui-monospace, SFMono-Regular, Consolas, monospace; letter-spacing: .1em; }
-.mission-toolbar select, .mission-form input, .mission-form select, .waypoint-fields input { height: 34px; color: var(--text); background: #08151c; border: 1px solid var(--line); outline: 0; }
+.mission-toolbar select, .mission-form input, .mission-form select, .waypoint-fields input, .waypoint-fields select { height: 34px; color: var(--text); background: #08151c; border: 1px solid var(--line); outline: 0; }
 .mission-toolbar select { min-width: 210px; padding: 0 30px 0 9px; font-size: 10px; }
-.mission-toolbar select:focus, .mission-form input:focus, .mission-form select:focus, .waypoint-fields input:focus { border-color: rgba(66, 217, 203, .45); }
+.mission-toolbar select:focus, .mission-form input:focus, .mission-form select:focus, .waypoint-fields input:focus, .waypoint-fields select:focus { border-color: rgba(66, 217, 203, .45); }
 .secondary-action { height: 34px; padding: 0 13px; color: #a8bdc5; background: rgba(255,255,255,.025); border: 1px solid var(--line); cursor: pointer; font-size: 10px; }
 .secondary-action:hover { border-color: rgba(66, 217, 203, .35); color: var(--cyan); }
 .planner-message { padding: 9px 13px; font-size: 11px; border: 1px solid var(--line); }
@@ -255,7 +255,7 @@ th, td { padding: 10px 14px; border-bottom: 1px solid var(--line); }
 
 .mission-workspace { display: grid; grid-template-columns: minmax(560px, 1.35fr) minmax(390px, .65fr); gap: 14px; min-height: calc(100vh - 190px); }
 .mission-map-panel { position: relative; min-height: 680px; overflow: hidden; }
-.map-toolbar { position: absolute; z-index: 4; left: 12px; right: 12px; top: 12px; min-height: 50px; padding: 8px 10px; display: flex; align-items: center; justify-content: space-between; gap: 12px; background: rgba(7, 17, 24, .91); border: 1px solid rgba(145, 181, 193, .22); backdrop-filter: blur(8px); }
+.map-toolbar { position: absolute; z-index: 4; left: 12px; right: 12px; top: 12px; min-height: 50px; padding: 8px 10px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; background: rgba(7, 17, 24, .91); border: 1px solid rgba(145, 181, 193,.22); backdrop-filter: blur(8px); }
 .map-toolbar strong, .map-toolbar span { display: block; }
 .map-toolbar strong { margin-bottom: 4px; font-size: 11px; }
 .map-toolbar span { color: var(--muted); font: 9px ui-monospace, SFMono-Regular, Consolas, monospace; }
@@ -263,12 +263,21 @@ th, td { padding: 10px 14px; border-bottom: 1px solid var(--line); }
 .map-layer-toggle { display: flex; gap: 4px; }
 .map-layer-toggle button { height: 28px; padding: 0 9px; color: #708a94; background: rgba(255,255,255,.02); border: 1px solid var(--line); cursor: pointer; font: 600 8px ui-monospace, SFMono-Regular, Consolas, monospace; }
 .map-layer-toggle button.active { color: var(--cyan); background: rgba(66, 217, 203, .08); border-color: rgba(66, 217, 203, .3); }
+.map-view-toggle { display: flex; }
+.map-view-toggle button { height: 28px; min-width: 38px; color: #708a94; background: rgba(255,255,255,.02); border: 1px solid var(--line); cursor: pointer; font: 700 8px ui-monospace, SFMono-Regular, Consolas, monospace; }
+.map-view-toggle button + button { border-left: 0; }
+.map-view-toggle button.active { color: #fff; background: rgba(105, 169, 255, .14); border-color: rgba(105, 169, 255, .42); }
 .map-mode-toggle button { height: 30px; padding: 0 10px; color: var(--muted); background: #0a1a22; border: 1px solid var(--line); cursor: pointer; font-size: 9px; }
 .map-mode-toggle button + button { border-left: 0; }
 .map-mode-toggle button.active { color: var(--cyan); background: rgba(66, 217, 203, .1); border-color: rgba(66, 217, 203, .3); }
 .map-mode-toggle button.alert-mode.active { color: var(--amber); background: rgba(243, 184, 92, .1); border-color: rgba(243, 184, 92, .35); }
 .map-mode-toggle button:disabled { opacity: .32; cursor: not-allowed; }
 .mission-map { position: absolute; inset: 0; background: #0a1820; }
+.cesium-mission-view, .cesium-map { position: absolute; inset: 0; }
+.cesium-mission-view { background: #061017; }
+.cesium-loading { position: absolute; inset: 0; display: grid; place-items: center; color: #8fa8b1; background: #061017; font: 650 10px ui-monospace, SFMono-Regular, Consolas, monospace; letter-spacing: .08em; }
+.cesium-map .cesium-viewer-bottom { bottom: 30px; }
+.cesium-terrain-note { position: absolute; z-index: 3; right: 12px; bottom: 38px; padding: 7px 9px; color: #8fa8b1; background: rgba(7, 17, 24, .86); border: 1px solid var(--line); font: 650 8px ui-monospace, SFMono-Regular, Consolas, monospace; letter-spacing: .07em; pointer-events: none; }
 .mission-map.adding .maplibregl-canvas { cursor: crosshair; }
 .mission-map.alerting .maplibregl-canvas { cursor: crosshair; }
 .map-instruction { position: absolute; z-index: 4; left: 12px; bottom: 12px; padding: 8px 10px; display: flex; align-items: center; gap: 7px; color: #b9c8cd; background: rgba(7, 17, 24, .9); border: 1px solid var(--line); font-size: 9px; }
@@ -353,9 +362,9 @@ th, td { padding: 10px 14px; border-bottom: 1px solid var(--line); }
 .waypoint-actions button:hover:not(:disabled) { color: var(--cyan); border-color: rgba(66, 217, 203, .35); }
 .waypoint-actions button:disabled { opacity: .25; cursor: default; }
 .waypoint-actions button.remove:hover { color: var(--red); border-color: rgba(240, 109, 113, .35); }
-.waypoint-fields { padding: 8px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.waypoint-fields { padding: 8px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
 .waypoint-fields label { display: grid; gap: 4px; }
-.waypoint-fields input { width: 100%; padding: 0 7px; font: 10px ui-monospace, SFMono-Regular, Consolas, monospace; }
+.waypoint-fields input, .waypoint-fields select { width: 100%; padding: 0 7px; font: 10px ui-monospace, SFMono-Regular, Consolas, monospace; }
 .validation-area { min-height: 44px; padding: 8px 12px; border-top: 1px solid var(--line); }
 .validation-area ul { margin: 0; padding-left: 16px; color: var(--amber); font-size: 9px; line-height: 1.45; }
 .validation-ok { color: var(--cyan); font-size: 10px; }

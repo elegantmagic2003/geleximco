@@ -8,6 +8,10 @@ namespace Ioc.Api.Services;
 
 public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
 {
+    private const double ClimbSpeedMetersPerSecond = 8;
+    private const double DescentSpeedMetersPerSecond = 5;
+    private const double TakeoffAltitudeMeters = 80;
+
     private sealed class MissionRunContext(Guid executionId)
     {
         public Guid ExecutionId { get; } = executionId;
@@ -17,16 +21,10 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
         public string AbortReason { get; set; } = "Mission execution was interrupted by an operator command.";
     }
 
-    private sealed record DeviceMetadata(
-        string DisplayName,
-        string Model,
-        string SerialNumber,
-        string FirmwareVersion,
-        bool Online);
-
     private readonly IHubContext<TelemetryHub> _hub;
     private readonly IMissionExecutionService _missionExecutions;
     private readonly IVehicleCommandStore _commandStore;
+    private readonly ISimulatorStateStore _stateStore;
     private readonly SimulatorOptions _options;
     private readonly ConcurrentDictionary<string, VehicleTelemetry> _vehicleTelemetry =
         new(StringComparer.OrdinalIgnoreCase);
@@ -37,74 +35,62 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
     private readonly ConcurrentDictionary<string, MissionRunContext> _missionRuns =
         new(StringComparer.OrdinalIgnoreCase);
 
-    private readonly IReadOnlyDictionary<string, (double Latitude, double Longitude)> _dockPositions =
-        new Dictionary<string, (double Latitude, double Longitude)>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["Q20-DOCK-01"] = (20.99120, 105.86140),
-            ["Q20-DOCK-02"] = (20.99450, 105.86600),
-            ["Q20-DOCK-03"] = (20.98831, 105.85472),
-            ["Q20-DOCK-04"] = (20.98390, 105.84810)
-        };
-
-    private readonly IReadOnlyDictionary<string, DeviceMetadata> _vehicles =
-        new Dictionary<string, DeviceMetadata>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["Q20N-01"] = new("Q20N Alpha", "United Aircraft Q20N", "Q20N-GX-0001", "2.4.1-sim", true),
-            ["Q20N-02"] = new("Q20N Bravo", "United Aircraft Q20N", "Q20N-GX-0002", "2.4.1-sim", true),
-            ["Q20N-03"] = new("Q20N Charlie", "United Aircraft Q20N", "Q20N-GX-0003", "2.3.8-sim", true),
-            ["Q20N-04"] = new("Q20N Delta", "United Aircraft Q20N", "Q20N-GX-0004", "2.3.8-sim", false)
-        };
-
-    private readonly IReadOnlyDictionary<string, DeviceMetadata> _docks =
-        new Dictionary<string, DeviceMetadata>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["Q20-DOCK-01"] = new("Dock North", "United Aircraft Q20 Dock", "DOCK-GX-0001", "1.9.0-sim", true),
-            ["Q20-DOCK-02"] = new("Dock East", "United Aircraft Q20 Dock", "DOCK-GX-0002", "1.9.0-sim", true),
-            ["Q20-DOCK-03"] = new("Dock South", "United Aircraft Q20 Dock", "DOCK-GX-0003", "1.9.0-sim", true),
-            ["Q20-DOCK-04"] = new("Dock Maintenance", "United Aircraft Q20 Dock", "DOCK-GX-0004", "1.8.4-sim", false)
-        };
+    private readonly IReadOnlyDictionary<string, (double Latitude, double Longitude)> _dockPositions;
+    private readonly IReadOnlyDictionary<string, SimulatorVehicleRegistration> _vehicles;
+    private readonly IReadOnlyDictionary<string, SimulatorDockRegistration> _docks;
 
     public SimulatedUaGateway(
         IHubContext<TelemetryHub> hub,
         IMissionExecutionService missionExecutions,
         IVehicleCommandStore commandStore,
+        ISimulatorStateStore stateStore,
         IOptions<SimulatorOptions> options)
     {
         _hub = hub;
         _missionExecutions = missionExecutions;
         _commandStore = commandStore;
+        _stateStore = stateStore;
         _options = options.Value;
-        var now = DateTimeOffset.UtcNow;
+        _vehicles = stateStore.GetVehicles().ToDictionary(item => item.Id, StringComparer.OrdinalIgnoreCase);
+        _docks = stateStore.GetDocks().ToDictionary(item => item.Id, StringComparer.OrdinalIgnoreCase);
+        _dockPositions = _docks.Values.ToDictionary(
+            item => item.Id,
+            item => (item.Latitude, item.Longitude),
+            StringComparer.OrdinalIgnoreCase);
 
-        _vehicleTelemetry["Q20N-01"] = CreateVehicleTelemetry(
-            "Q20N-01", now, VehicleFlightState.Docked, false, false,
-            20.99120, 105.86140, 0, 0, 42, 96, "FIXED", 19, 94, "Q20-DOCK-01");
-        _vehicleTelemetry["Q20N-02"] = CreateVehicleTelemetry(
-            "Q20N-02", now, VehicleFlightState.Mission, true, true,
-            20.99784, 105.87012, 82, 13.6, 68, 67, "FIXED", 18, 88, "Q20-DOCK-02");
-        _vehicleTelemetry["Q20N-03"] = CreateVehicleTelemetry(
-            "Q20N-03", now, VehicleFlightState.Charging, false, false,
-            20.98831, 105.85472, 0, 0, 315, 41, "FIXED", 17, 86, "Q20-DOCK-03");
-        _vehicleTelemetry["Q20N-04"] = CreateVehicleTelemetry(
-            "Q20N-04", now.AddMinutes(-18), VehicleFlightState.Fault, false, false,
-            20.98390, 105.84810, 0, 0, 0, 12, "NONE", 0, 0, "Q20-DOCK-04");
+        foreach (var telemetry in stateStore.GetVehicleTelemetry())
+        {
+            var ellipsoidHeight = _docks.Values
+                .SingleOrDefault(dock => dock.Id.Equals(telemetry.HomeDockId, StringComparison.OrdinalIgnoreCase))
+                ?.EllipsoidHeightMeters;
+            _vehicleTelemetry[telemetry.VehicleId] = telemetry with
+            {
+                EllipsoidHeightMeters = telemetry.EllipsoidHeightMeters ??
+                    ((ellipsoidHeight ?? 0) + telemetry.AltitudeMeters),
+                TerrainClearanceMeters = telemetry.TerrainClearanceMeters ?? telemetry.AltitudeMeters,
+                VerticalSpeedMetersPerSecond = telemetry.VerticalSpeedMetersPerSecond ?? 0,
+                PitchDegrees = telemetry.PitchDegrees ?? 0,
+                RollDegrees = telemetry.RollDegrees ?? 0,
+                HorizontalAccuracyMeters = telemetry.HorizontalAccuracyMeters ??
+                    (telemetry.RtkStatus == "FIXED" ? 0.05 : 2.5),
+                VerticalAccuracyMeters = telemetry.VerticalAccuracyMeters ??
+                    (telemetry.RtkStatus == "FIXED" ? 0.08 : 4)
+            };
+        }
 
-        _dockTelemetry["Q20-DOCK-01"] = CreateDockTelemetry(
-            "Q20-DOCK-01", now, DockOperationalState.ReadyForTakeoff,
-            DockDoorState.Closed, DockChargingState.Completed,
-            24.5, 58, 2.1, false, "Q20N-01");
-        _dockTelemetry["Q20-DOCK-02"] = CreateDockTelemetry(
-            "Q20-DOCK-02", now, DockOperationalState.WaitingForReturn,
-            DockDoorState.Closed, DockChargingState.Idle,
-            25.2, 61, 3.4, false, null);
-        _dockTelemetry["Q20-DOCK-03"] = CreateDockTelemetry(
-            "Q20-DOCK-03", now, DockOperationalState.Charging,
-            DockDoorState.Closed, DockChargingState.Charging,
-            25.0, 60, 2.8, false, "Q20N-03");
-        _dockTelemetry["Q20-DOCK-04"] = CreateDockTelemetry(
-            "Q20-DOCK-04", now.AddMinutes(-18), DockOperationalState.Fault,
-            DockDoorState.Jammed, DockChargingState.Fault,
-            31.8, 72, 0, false, "Q20N-04");
+        foreach (var telemetry in stateStore.GetDockTelemetry())
+        {
+            _dockTelemetry[telemetry.DockId] = telemetry;
+        }
+
+        var missingVehicles = _vehicles.Keys.Where(id => !_vehicleTelemetry.ContainsKey(id)).ToArray();
+        var missingDocks = _docks.Keys.Where(id => !_dockTelemetry.ContainsKey(id)).ToArray();
+        if (missingVehicles.Length > 0 || missingDocks.Length > 0)
+        {
+            throw new InvalidOperationException(
+                $"Simulator snapshots are incomplete. Missing vehicles: [{string.Join(", ", missingVehicles)}]; " +
+                $"missing docks: [{string.Join(", ", missingDocks)}].");
+        }
     }
 
     public IReadOnlyCollection<VehicleSummary> GetVehicles() =>
@@ -171,6 +157,7 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
             telemetry.Timestamp,
             position.Latitude,
             position.Longitude,
+            metadata.EllipsoidHeightMeters,
             GetPairedVehicleId(dockId),
             telemetry.OccupiedVehicleId);
     }
@@ -229,9 +216,15 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
         var key = string.IsNullOrWhiteSpace(idempotencyKey)
             ? Guid.NewGuid().ToString("N")
             : idempotencyKey.Trim();
+        var existingBeforeLock = _commandStore.GetByIdempotency(vehicleId, normalizedType, key);
+        if (existingBeforeLock is not null)
+        {
+            return existingBeforeLock;
+        }
+
         var commandLock = _commandLocks.GetOrAdd(vehicleId, _ => new SemaphoreSlim(1, 1));
         await commandLock.WaitAsync(cancellationToken);
-        VehicleCommand command;
+        var lockTransferredToExecution = false;
         try
         {
             var existingCommand = _commandStore.GetByIdempotency(vehicleId, normalizedType, key);
@@ -252,8 +245,14 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
                     $"Command '{normalizedType}' is not allowed while {vehicleId} is in state '{state}'.");
             }
 
+            if (normalizedType == "TAKEOFF" && _missionRuns.ContainsKey(vehicleId))
+            {
+                throw new ArgumentException(
+                    $"Command 'TAKEOFF' is not allowed while {vehicleId} has an active mission task.");
+            }
+
             var now = DateTimeOffset.UtcNow;
-            command = new VehicleCommand(
+            var command = new VehicleCommand(
                 Guid.NewGuid(),
                 vehicleId,
                 normalizedType,
@@ -266,21 +265,25 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
 
             command = _commandStore.Create(command);
             await PublishCommandAsync(command, CancellationToken.None);
+
+            if (normalizedType is "RTH" or "LAND" or "HOLD")
+            {
+                await AbortActiveMissionAsync(
+                    vehicleId,
+                    $"Mission interrupted by {normalizedType} command.");
+            }
+
+            lockTransferredToExecution = true;
+            _ = ExecuteCommandWithLockAsync(command, commandLock);
+            return command;
         }
         finally
         {
-            commandLock.Release();
+            if (!lockTransferredToExecution)
+            {
+                commandLock.Release();
+            }
         }
-
-        if (normalizedType is "RTH" or "LAND" or "HOLD")
-        {
-            await AbortActiveMissionAsync(
-                vehicleId,
-                $"Mission interrupted by {normalizedType} command.");
-        }
-
-        _ = ExecuteCommandAsync(command, CancellationToken.None);
-        return command;
     }
 
     public async Task<VehicleCommand> StartMissionAsync(
@@ -292,6 +295,15 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
         var key = string.IsNullOrWhiteSpace(idempotencyKey)
             ? Guid.NewGuid().ToString("N")
             : idempotencyKey.Trim();
+        var existingBeforeLock = _commandStore.GetByIdempotency(
+            mission.VehicleId,
+            "START_MISSION",
+            key);
+        if (existingBeforeLock is not null)
+        {
+            return existingBeforeLock;
+        }
+
         var commandLock = _commandLocks.GetOrAdd(mission.VehicleId, _ => new SemaphoreSlim(1, 1));
         await commandLock.WaitAsync(cancellationToken);
         MissionRunContext? context = null;
@@ -345,6 +357,14 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
                 now);
             command = _commandStore.Create(command);
             await PublishCommandAsync(command, CancellationToken.None);
+            UpdateVehicle(vehicle.Id, telemetry => telemetry with
+            {
+                FlightState = VehicleFlightState.TakingOff,
+                Armed = true,
+                ActiveMissionExecutionId = missionExecutionId,
+                CurrentWaypointSequence = null,
+                MissionProgressPercent = 0
+            });
             _ = RunMissionAsync(command, mission, context);
             runStarted = true;
             return command;
@@ -399,6 +419,7 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
                     SatelliteCount = Math.Clamp(current.SatelliteCount + Random.Shared.Next(-1, 2), 10, 24)
                 };
                 _vehicleTelemetry[vehicleId] = updated;
+                _stateStore.SaveVehicleTelemetry(updated);
                 await _hub.Clients.All.SendAsync("telemetryUpdated", updated, stoppingToken);
             }
 
@@ -417,6 +438,7 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
                     WindSpeedMetersPerSecond = Math.Clamp(current.WindSpeedMetersPerSecond + (Random.Shared.NextDouble() - 0.5) * 0.5, 0, 12)
                 };
                 _dockTelemetry[dockId] = updated;
+                _stateStore.SaveDockTelemetry(updated);
                 await _hub.Clients.All.SendAsync("dockTelemetryUpdated", updated, stoppingToken);
             }
         }
@@ -458,6 +480,20 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
         {
             command = UpdateCommand(command, CommandStatus.Failed, exception.Message);
             await PublishCommandAsync(command, CancellationToken.None);
+        }
+    }
+
+    private async Task ExecuteCommandWithLockAsync(
+        VehicleCommand command,
+        SemaphoreSlim commandLock)
+    {
+        try
+        {
+            await ExecuteCommandAsync(command, CancellationToken.None);
+        }
+        finally
+        {
+            commandLock.Release();
         }
     }
 
@@ -550,7 +586,7 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
                     command.VehicleId,
                     waypoint.Latitude,
                     waypoint.Longitude,
-                    waypoint.AltitudeMeters,
+                    ResolveTelemetryAltitude(command.VehicleId, waypoint.AltitudeMeters, waypoint.AltitudeReference),
                     waypoint.SpeedMetersPerSecond,
                     cancellationToken);
                 if (waypoint.HoldSeconds > 0)
@@ -657,8 +693,14 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
             targetLatitude,
             targetLongitude);
         var horizontalDurationSeconds = distanceMeters / Math.Max(speed, 1);
-        var verticalDurationSeconds = Math.Abs(targetAltitude - start.AltitudeMeters) / 4;
+        var verticalSpeed = targetAltitude >= start.AltitudeMeters
+            ? ClimbSpeedMetersPerSecond
+            : DescentSpeedMetersPerSecond;
+        var verticalDurationSeconds = Math.Abs(targetAltitude - start.AltitudeMeters) / verticalSpeed;
         var realDurationSeconds = Math.Max(horizontalDurationSeconds, verticalDurationSeconds);
+        var verticalSpeedMetersPerSecond = realDurationSeconds <= 0
+            ? 0
+            : (targetAltitude - start.AltitudeMeters) / realDurationSeconds;
         var simulatedDurationSeconds = realDurationSeconds / Math.Max(_options.TimeScale, 1);
         var updateIntervalSeconds = Math.Max(
             _options.PositionUpdateIntervalMilliseconds,
@@ -679,6 +721,7 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
                 Longitude = start.Longitude + deltaLongitude * progress,
                 AltitudeMeters = start.AltitudeMeters + (targetAltitude - start.AltitudeMeters) * progress,
                 GroundSpeedMetersPerSecond = speed,
+                VerticalSpeedMetersPerSecond = verticalSpeedMetersPerSecond,
                 HeadingDegrees = heading
             });
             if (stepDelay > TimeSpan.Zero)
@@ -686,6 +729,7 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
                 await Task.Delay(stepDelay, cancellationToken);
             }
         }
+        UpdateVehicle(vehicleId, telemetry => telemetry with { VerticalSpeedMetersPerSecond = 0 });
     }
 
     private async Task SimulateTakeoffAsync(string vehicleId, CancellationToken cancellationToken)
@@ -708,16 +752,21 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
         {
             FlightState = VehicleFlightState.TakingOff,
             InAir = true,
-            AltitudeMeters = 8,
-            GroundSpeedMetersPerSecond = 2.5
+            GroundSpeedMetersPerSecond = 0
         });
-        await DelaySimulatedAsync(TimeSpan.FromSeconds(15), cancellationToken);
+        await ChangeAltitudeAsync(
+            vehicleId,
+            TakeoffAltitudeMeters,
+            ClimbSpeedMetersPerSecond,
+            VehicleFlightState.TakingOff,
+            cancellationToken);
 
         UpdateVehicle(vehicleId, telemetry => telemetry with
         {
             FlightState = VehicleFlightState.Mission,
-            AltitudeMeters = 80,
-            GroundSpeedMetersPerSecond = 13.8
+            AltitudeMeters = TakeoffAltitudeMeters,
+            VerticalSpeedMetersPerSecond = 0,
+            GroundSpeedMetersPerSecond = 0
         });
         UpdateHomeDock(vehicleId, dock => dock with
         {
@@ -733,10 +782,14 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
         UpdateVehicle(vehicleId, telemetry => telemetry with
         {
             FlightState = VehicleFlightState.Landing,
-            GroundSpeedMetersPerSecond = 2,
-            AltitudeMeters = 12
+            GroundSpeedMetersPerSecond = 0
         });
-        await DelaySimulatedAsync(TimeSpan.FromSeconds(12), cancellationToken);
+        await ChangeAltitudeAsync(
+            vehicleId,
+            0,
+            DescentSpeedMetersPerSecond,
+            VehicleFlightState.Landing,
+            cancellationToken);
 
         UpdateVehicle(vehicleId, telemetry => telemetry with
         {
@@ -744,6 +797,7 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
             Armed = false,
             InAir = false,
             AltitudeMeters = 0,
+            VerticalSpeedMetersPerSecond = 0,
             GroundSpeedMetersPerSecond = 0
         });
         UpdateHomeDock(vehicleId, dock => dock with
@@ -802,6 +856,62 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
         await SimulateLandingAsync(vehicleId, cancellationToken);
     }
 
+    private async Task ChangeAltitudeAsync(
+        string vehicleId,
+        double targetAltitudeMeters,
+        double verticalSpeedMetersPerSecond,
+        VehicleFlightState flightState,
+        CancellationToken cancellationToken)
+    {
+        var start = GetTelemetry(vehicleId)
+            ?? throw new KeyNotFoundException($"Telemetry for '{vehicleId}' was not found.");
+        var altitudeDelta = targetAltitudeMeters - start.AltitudeMeters;
+        var realDurationSeconds = Math.Abs(altitudeDelta) /
+            Math.Max(verticalSpeedMetersPerSecond, 0.1);
+        var simulatedDurationSeconds = realDurationSeconds / Math.Max(_options.TimeScale, 1);
+        var updateIntervalSeconds = Math.Max(
+            _options.PositionUpdateIntervalMilliseconds,
+            50) / 1000d;
+        var steps = Math.Max(1, (int)Math.Ceiling(simulatedDurationSeconds / updateIntervalSeconds));
+        var stepDelay = TimeSpan.FromSeconds(simulatedDurationSeconds / steps);
+
+        for (var step = 1; step <= steps; step++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var progress = step / (double)steps;
+            UpdateVehicle(vehicleId, telemetry => telemetry with
+            {
+                FlightState = flightState,
+                AltitudeMeters = start.AltitudeMeters + altitudeDelta * progress,
+                VerticalSpeedMetersPerSecond = Math.Sign(altitudeDelta) * verticalSpeedMetersPerSecond,
+                GroundSpeedMetersPerSecond = 0
+            });
+            if (stepDelay > TimeSpan.Zero)
+            {
+                await Task.Delay(stepDelay, cancellationToken);
+            }
+        }
+    }
+
+    private double ResolveTelemetryAltitude(
+        string vehicleId,
+        double altitudeMeters,
+        AltitudeReference altitudeReference)
+    {
+        var telemetry = GetTelemetry(vehicleId)
+            ?? throw new KeyNotFoundException($"Telemetry for '{vehicleId}' was not found.");
+        var homeEllipsoidHeight = _docks.TryGetValue(telemetry.HomeDockId, out var dock)
+            ? dock.EllipsoidHeightMeters
+            : 0;
+        return altitudeReference switch
+        {
+            AltitudeReference.RelativeToHome or AltitudeReference.RelativeToTerrain => altitudeMeters,
+            AltitudeReference.MeanSeaLevel or AltitudeReference.Wgs84Ellipsoid =>
+                Math.Max(0, altitudeMeters - homeEllipsoidHeight),
+            _ => altitudeMeters
+        };
+    }
+
     private Task DelaySimulatedAsync(TimeSpan realDuration, CancellationToken cancellationToken)
     {
         var scaledDuration = TimeSpan.FromTicks(
@@ -832,10 +942,21 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
 
     private void UpdateVehicle(string vehicleId, Func<VehicleTelemetry, VehicleTelemetry> update)
     {
-        _vehicleTelemetry.AddOrUpdate(
+        var updated = _vehicleTelemetry.AddOrUpdate(
             vehicleId,
             _ => throw new KeyNotFoundException($"Vehicle '{vehicleId}' was not found."),
             (_, current) => update(current) with { Timestamp = DateTimeOffset.UtcNow });
+        if (_docks.TryGetValue(updated.HomeDockId, out var homeDock))
+        {
+            updated = updated with
+            {
+                AltitudeReference = AltitudeReference.RelativeToHome,
+                EllipsoidHeightMeters = homeDock.EllipsoidHeightMeters + updated.AltitudeMeters,
+                TerrainClearanceMeters = updated.AltitudeMeters
+            };
+            _vehicleTelemetry[vehicleId] = updated;
+        }
+        _stateStore.SaveVehicleTelemetry(updated);
     }
 
     private void UpdateHomeDock(string vehicleId, Func<DockTelemetry, DockTelemetry> update)
@@ -843,16 +964,17 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
         var dockId = GetTelemetry(vehicleId)?.HomeDockId
             ?? throw new KeyNotFoundException($"Home Dock for vehicle '{vehicleId}' was not found.");
 
-        _dockTelemetry.AddOrUpdate(
+        var updated = _dockTelemetry.AddOrUpdate(
             dockId,
             _ => throw new KeyNotFoundException($"Dock '{dockId}' was not found."),
             (_, current) => update(current) with { Timestamp = DateTimeOffset.UtcNow });
+        _stateStore.SaveDockTelemetry(updated);
     }
 
     private string GetPairedVehicleId(string dockId) =>
-        _vehicleTelemetry.Values
-            .Single(telemetry => telemetry.HomeDockId.Equals(dockId, StringComparison.OrdinalIgnoreCase))
-            .VehicleId;
+        _docks.TryGetValue(dockId, out var dock)
+            ? dock.PairedVehicleId
+            : throw new KeyNotFoundException($"Dock '{dockId}' was not found.");
 
     private VehicleCommand UpdateCommand(VehicleCommand command, CommandStatus status, string message)
     {
@@ -863,104 +985,6 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
             UpdatedAt = DateTimeOffset.UtcNow
         };
         return _commandStore.Update(updated);
-    }
-
-    private static VehicleTelemetry CreateVehicleTelemetry(
-        string vehicleId,
-        DateTimeOffset timestamp,
-        VehicleFlightState flightState,
-        bool armed,
-        bool inAir,
-        double latitude,
-        double longitude,
-        double altitudeMeters,
-        double groundSpeedMetersPerSecond,
-        double headingDegrees,
-        double batteryPercent,
-        string rtkStatus,
-        int satelliteCount,
-        int linkQualityPercent,
-        string homeDockId)
-    {
-        var health = flightState == VehicleFlightState.Fault
-            ? DeviceHealthState.Critical
-            : DeviceHealthState.Healthy;
-        return new VehicleTelemetry
-        {
-            VehicleId = vehicleId,
-            Timestamp = timestamp,
-            FlightState = flightState,
-            Armed = armed,
-            InAir = inAir,
-            Latitude = latitude,
-            Longitude = longitude,
-            AltitudeMeters = altitudeMeters,
-            GroundSpeedMetersPerSecond = groundSpeedMetersPerSecond,
-            HeadingDegrees = headingDegrees,
-            BatteryPercent = batteryPercent,
-            BatteryVoltage = null,
-            BatteryCurrent = null,
-            BatteryCellVoltages = null,
-            RemainingFlightTimeSeconds = inAir ? (int)(batteryPercent * 12) : null,
-            DistanceToHomeMeters = null,
-            EstimatedTimeToHomeSeconds = null,
-            RtkStatus = rtkStatus,
-            SatelliteCount = satelliteCount,
-            LinkQualityPercent = linkQualityPercent,
-            ControlLinkState = GetConnectivityState(linkQualityPercent),
-            DataLinkState = GetConnectivityState(linkQualityPercent),
-            FlightControllerHealth = health,
-            MotorHealth = health,
-            ControlAuthority = ControlAuthority.Autopilot,
-            FailsafeActive = false,
-            FailsafeReason = null,
-            ActiveMissionExecutionId = null,
-            CurrentWaypointSequence = null,
-            MissionProgressPercent = null,
-            HomeDockId = homeDockId
-        };
-    }
-
-    private static DockTelemetry CreateDockTelemetry(
-        string dockId,
-        DateTimeOffset timestamp,
-        DockOperationalState state,
-        DockDoorState doorState,
-        DockChargingState chargingState,
-        double temperature,
-        double humidity,
-        double windSpeed,
-        bool raining,
-        string? occupiedVehicleId)
-    {
-        var faulted = state == DockOperationalState.Fault;
-        return new DockTelemetry
-        {
-            DockId = dockId,
-            Timestamp = timestamp,
-            State = state,
-            DoorState = doorState,
-            ChargingState = chargingState,
-            PowerState = faulted ? DockPowerState.Fault : DockPowerState.Grid,
-            NetworkState = faulted ? ConnectivityState.Disconnected : ConnectivityState.Connected,
-            ControllerHealth = faulted ? DeviceHealthState.Critical : DeviceHealthState.Healthy,
-            VehiclePositionState = occupiedVehicleId is null
-                ? DockVehiclePositionState.Empty
-                : DockVehiclePositionState.Aligned,
-            InputVoltage = faulted ? null : 220,
-            BackupBatteryPercent = null,
-            ChargingVoltage = chargingState == DockChargingState.Charging ? 52 : null,
-            ChargingCurrent = chargingState == DockChargingState.Charging ? 8.5 : null,
-            PadClear = !faulted,
-            WeatherSafe = !raining && windSpeed <= 8,
-            InternalTemperatureCelsius = temperature,
-            InternalHumidityPercent = humidity,
-            WindSpeedMetersPerSecond = windSpeed,
-            Raining = raining,
-            ErrorCode = faulted ? "DOCK_SIM_FAULT" : null,
-            ErrorMessage = faulted ? "Simulated Dock fault." : null,
-            OccupiedVehicleId = occupiedVehicleId
-        };
     }
 
     private static ConnectivityState GetConnectivityState(int qualityPercent) => qualityPercent switch

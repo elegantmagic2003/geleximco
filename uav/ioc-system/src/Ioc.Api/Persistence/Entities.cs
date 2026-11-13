@@ -23,7 +23,22 @@ public sealed class DockEntity
     public required string FirmwareVersion { get; set; }
     public required string PairedVehicleId { get; set; }
     public required Point Location { get; set; }
+    public double EllipsoidHeightMeters { get; set; }
     public bool Enabled { get; set; }
+}
+
+public sealed class VehicleTelemetrySnapshotEntity
+{
+    public required string VehicleId { get; set; }
+    public required string Payload { get; set; }
+    public DateTimeOffset UpdatedAt { get; set; }
+}
+
+public sealed class DockTelemetrySnapshotEntity
+{
+    public required string DockId { get; set; }
+    public required string Payload { get; set; }
+    public DateTimeOffset UpdatedAt { get; set; }
 }
 
 public sealed class MissionDefinitionEntity
@@ -50,6 +65,7 @@ public sealed class MissionWaypointEntity
     public int Sequence { get; set; }
     public required Point Location { get; set; }
     public double AltitudeMeters { get; set; }
+    public AltitudeReference AltitudeReference { get; set; }
     public double SpeedMetersPerSecond { get; set; }
     public int HoldSeconds { get; set; }
 }
@@ -83,6 +99,7 @@ public sealed class MissionExecutionWaypointEntity
     public int Sequence { get; set; }
     public required Point Location { get; set; }
     public double AltitudeMeters { get; set; }
+    public AltitudeReference AltitudeReference { get; set; }
     public double SpeedMetersPerSecond { get; set; }
     public int HoldSeconds { get; set; }
 }

@@ -32,6 +32,7 @@ builder.Services.AddPooledDbContextFactory<IocDbContext>(options =>
 builder.Services.AddSingleton<IMissionExecutionService, DatabaseMissionExecutionService>();
 builder.Services.AddSingleton<ITrafficAlertService, DatabaseTrafficAlertService>();
 builder.Services.AddSingleton<IVehicleCommandStore, DatabaseVehicleCommandStore>();
+builder.Services.AddSingleton<ISimulatorStateStore, DatabaseSimulatorStateStore>();
 builder.Services.AddSingleton<SimulatedUaGateway>();
 builder.Services.AddSingleton<IUaGateway>(provider => provider.GetRequiredService<SimulatedUaGateway>());
 builder.Services.AddHostedService(provider => provider.GetRequiredService<SimulatedUaGateway>());

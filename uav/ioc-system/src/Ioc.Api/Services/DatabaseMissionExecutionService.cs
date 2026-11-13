@@ -66,6 +66,7 @@ public sealed class DatabaseMissionExecutionService(
                 Sequence = item.Sequence,
                 Location = PersistenceMapper.Point(item.Latitude, item.Longitude),
                 AltitudeMeters = item.AltitudeMeters,
+                AltitudeReference = item.AltitudeReference,
                 SpeedMetersPerSecond = item.SpeedMetersPerSecond,
                 HoldSeconds = item.HoldSeconds
             }).ToList()

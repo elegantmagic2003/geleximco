@@ -28,7 +28,7 @@ Media gateway hiện mới cung cấp nền RTSP/WebRTC và trạng thái stream
 - Trong simulator, `RTH`, `LAND` hoặc `HOLD` sẽ hủy task mission hiện tại; execution chuyển `Aborting` rồi `Aborted` trước khi command mới tiếp quản UAV.
 - Sau khi hoàn thành waypoint cuối, hệ thống UA/autopilot dự kiến tự kích hoạt quá trình quay về. IOC chỉ theo dõi event và trạng thái thực tế do UA trả về.
 
-Simulator tính thời gian di chuyển từ khoảng cách Haversine, tốc độ waypoint và thay đổi độ cao. `Simulator:TimeScale` mặc định là `10`, nghĩa là 10 giây bay thực được mô phỏng trong 1 giây chạy ứng dụng. Tọa độ được nội suy theo `PositionUpdateIntervalMilliseconds`; telemetry timer không tự làm trôi vị trí ngoài task bay.
+Simulator tính thời gian di chuyển từ khoảng cách Haversine, tốc độ waypoint và thay đổi độ cao. `Simulator:TimeScale` mặc định là `1`, nghĩa là thời gian mô phỏng chạy theo tỷ lệ `1:1` với thời gian thực. Một chặng dài vài kilomet vì thế có thể mất vài phút tùy tốc độ waypoint. Tốc độ thẳng đứng tạm lấy theo hồ sơ Q20N trong kịch bản demo: lên cao `8 m/s`, hạ độ cao `5 m/s`; cất cánh mặc định lên `80 m`. Tọa độ và độ cao được nội suy theo `PositionUpdateIntervalMilliseconds`; telemetry timer không tự làm trôi vị trí ngoài task bay.
 
 ## Cấu trúc
 
@@ -42,7 +42,7 @@ ioc-system/
 
 ## PostgreSQL/PostGIS
 
-Mission definition, mission execution, vehicle command và traffic alert được lưu trong PostgreSQL. Vị trí Dock, waypoint và cảnh báo dùng cột PostGIS `geography(Point, 4326)` cùng GiST index. Telemetry realtime của simulator vẫn được giữ trong RAM.
+Mission definition, mission execution, vehicle command và traffic alert được lưu trong PostgreSQL. Vị trí Dock, waypoint và cảnh báo dùng cột PostGIS `geography(Point, 4326)` cùng GiST index. Simulator giữ telemetry hiện hành trong RAM để phát realtime, đồng thời lưu snapshot mới nhất của từng UAV/Dock vào PostgreSQL để khôi phục nhất quán sau restart.
 
 Khởi động database phát triển:
 
@@ -60,7 +60,9 @@ dotnet ef migrations add <MigrationName> --project src/Ioc.Api --output-dir Pers
 
 Docker volume `ioc-database-data` giữ dữ liệu qua các lần restart container.
 
-Vì task bay của simulator không tồn tại sau khi process API restart, startup hiện đánh dấu execution chưa kết thúc thành `Failed/SIMULATOR_RESTARTED` và command dở dang thành `Unknown`. Khi tích hợp UA thật, cơ chế này phải được thay bằng bước đối soát trạng thái từ UA.
+Vì task bay của simulator không tồn tại sau khi process API restart, startup hiện đánh dấu execution chưa kết thúc thành `Failed/SIMULATOR_RESTARTED` và command dở dang thành `Unknown`. Snapshot đang ở trạng thái chuyển tiếp được chuẩn hóa khi khởi động: UAV còn trên không chuyển sang `Holding`, UAV dưới đất chuyển sang `Standby`; vị trí, độ cao và pin gần nhất vẫn được giữ lại. Khi tích hợp UA thật, cơ chế này phải được thay bằng bước đối soát trạng thái từ UA.
+
+Simulator dùng khóa riêng cho từng UAV trong toàn bộ thời gian thực thi một command. Request command tiếp theo của cùng UAV phải chờ command trước kết thúc rồi mới được kiểm tra và tiếp nhận; các UAV khác vẫn hoạt động song song. Mission dài hạn không giữ khóa suốt chuyến bay để IOC vẫn có thể gửi lệnh can thiệp.
 
 ## Chạy media gateway
 
@@ -156,6 +158,26 @@ Home Dock → Waypoint 1 → ... → Waypoint N → Home Dock
 ```
 
 Map đang dùng raster tile OpenStreetMap cho môi trường phát triển và cần Internet để tải nền bản đồ. Trước khi triển khai IOC thật cần chọn tile provider hoặc hạ tầng bản đồ nội bộ phù hợp với giấy phép, tải và yêu cầu mạng.
+
+Planner có hai chế độ xem dùng chung dữ liệu tọa độ WGS84:
+
+- `2D` dùng MapLibre để vẽ và chỉnh sửa waypoint.
+- `3D` dùng CesiumJS để kiểm tra không gian tuyến, UAV, Dock và cảnh báo. Chế độ này hiện chỉ để xem, không chỉnh sửa waypoint.
+
+Cesium chạy được trên ellipsoid mặc định mà không cần token. Để thử Cesium World Terrain, đặt `VITE_CESIUM_ION_TOKEN` trong `web/.env.local`; đây chỉ là cấu hình phát triển, không được commit token vào repository.
+
+### Quy ước độ cao
+
+Tọa độ ngang của UAV, Dock, waypoint và cảnh báo dùng longitude/latitude WGS84. Độ cao luôn phải đi kèm `AltitudeReference`, không được suy đoán chỉ từ một số `AltitudeMeters`:
+
+- `RelativeToHome`: cao hơn vị trí Home Dock; là mặc định tương thích với dữ liệu mission hiện tại.
+- `RelativeToTerrain`: độ cao AGL so với địa hình ngay dưới UAV.
+- `MeanSeaLevel`: độ cao MSL/AMSL.
+- `Wgs84Ellipsoid`: độ cao ellipsoid, phù hợp với tọa độ 3D GeoJSON/Cesium và một số API thiết bị.
+
+`DockSummary.EllipsoidHeightMeters` lưu độ cao tuyệt đối của Dock. Telemetry có thể đồng thời chứa độ cao tương đối, ellipsoid, AMSL, cao độ địa hình và khoảng cách tới địa hình nếu UA cung cấp. Mission hiện không cho nhập `Wgs84Ellipsoid` trực tiếp để tránh biến sai số GNSS/geoid thành cao độ bay.
+
+Simulator tạm quy đổi `MeanSeaLevel` sang độ cao tương đối bằng cách trừ độ cao ellipsoid của Home Dock. Đây là phép gần đúng; khi có ICD của UA hoặc dịch vụ geoid/terrain thật phải thay bằng phép chuyển đổi datum chính xác. GeoJSON position có phần tử thứ ba luôn được hiểu là độ cao ellipsoid theo RFC 7946, không dùng để nhét AGL/MSL khi chưa chuyển đổi.
 
 Mission Planner không bắt đầu chuyến bay. Người lập tuyến lưu draft rồi chọn `Set tuyến cố định`; mỗi UAV chỉ có một tuyến `Active`, tuyến active trước đó tự chuyển thành `Inactive`.
 

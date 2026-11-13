@@ -35,6 +35,9 @@ namespace Ioc.Api.Persistence.Migrations
                         .HasMaxLength(120)
                         .HasColumnType("character varying(120)");
 
+                    b.Property<double>("EllipsoidHeightMeters")
+                        .HasColumnType("double precision");
+
                     b.Property<bool>("Enabled")
                         .HasColumnType("boolean");
 
@@ -75,6 +78,24 @@ namespace Ioc.Api.Persistence.Migrations
                         .IsUnique();
 
                     b.ToTable("docks", (string)null);
+                });
+
+            modelBuilder.Entity("Ioc.Api.Persistence.DockTelemetrySnapshotEntity", b =>
+                {
+                    b.Property<string>("DockId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("Payload")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("DockId");
+
+                    b.ToTable("dock_telemetry_snapshots", (string)null);
                 });
 
             modelBuilder.Entity("Ioc.Api.Persistence.MissionDefinitionEntity", b =>
@@ -223,6 +244,11 @@ namespace Ioc.Api.Persistence.Migrations
                     b.Property<double>("AltitudeMeters")
                         .HasColumnType("double precision");
 
+                    b.Property<string>("AltitudeReference")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
                     b.Property<int>("HoldSeconds")
                         .HasColumnType("integer");
 
@@ -259,6 +285,11 @@ namespace Ioc.Api.Persistence.Migrations
 
                     b.Property<double>("AltitudeMeters")
                         .HasColumnType("double precision");
+
+                    b.Property<string>("AltitudeReference")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
 
                     b.Property<int>("HoldSeconds")
                         .HasColumnType("integer");
@@ -488,6 +519,33 @@ namespace Ioc.Api.Persistence.Migrations
                     b.ToTable("vehicles", (string)null);
                 });
 
+            modelBuilder.Entity("Ioc.Api.Persistence.VehicleTelemetrySnapshotEntity", b =>
+                {
+                    b.Property<string>("VehicleId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("Payload")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("VehicleId");
+
+                    b.ToTable("vehicle_telemetry_snapshots", (string)null);
+                });
+
+            modelBuilder.Entity("Ioc.Api.Persistence.DockTelemetrySnapshotEntity", b =>
+                {
+                    b.HasOne("Ioc.Api.Persistence.DockEntity", null)
+                        .WithOne()
+                        .HasForeignKey("Ioc.Api.Persistence.DockTelemetrySnapshotEntity", "DockId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Ioc.Api.Persistence.MissionExecutionWaypointEntity", b =>
                 {
                     b.HasOne("Ioc.Api.Persistence.MissionExecutionEntity", null)
@@ -502,6 +560,15 @@ namespace Ioc.Api.Persistence.Migrations
                     b.HasOne("Ioc.Api.Persistence.MissionDefinitionEntity", null)
                         .WithMany("Waypoints")
                         .HasForeignKey("MissionDefinitionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Ioc.Api.Persistence.VehicleTelemetrySnapshotEntity", b =>
+                {
+                    b.HasOne("Ioc.Api.Persistence.VehicleEntity", null)
+                        .WithOne()
+                        .HasForeignKey("Ioc.Api.Persistence.VehicleTelemetrySnapshotEntity", "VehicleId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });

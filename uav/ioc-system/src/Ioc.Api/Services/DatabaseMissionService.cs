@@ -69,6 +69,8 @@ public sealed class DatabaseMissionService(
                 errors.Add($"Waypoint {displayIndex} has invalid coordinates.");
             if (waypoint.AltitudeMeters is < 10 or > 500)
                 errors.Add($"Waypoint {displayIndex} altitude must be between 10 and 500 meters in the simulator.");
+            if (waypoint.AltitudeReference is AltitudeReference.Wgs84Ellipsoid)
+                errors.Add($"Waypoint {displayIndex} must use MSL, relative-to-home, or terrain-relative altitude.");
             if (waypoint.SpeedMetersPerSecond is < 1 or > 30)
                 errors.Add($"Waypoint {displayIndex} speed must be between 1 and 30 m/s in the simulator.");
             if (waypoint.HoldSeconds is < 0 or > 600)
@@ -158,6 +160,7 @@ public sealed class DatabaseMissionService(
             current.Type,
             current.Waypoints.OrderBy(item => item.Sequence).Select(item => new MissionWaypointInput(
                 item.Location.Y, item.Location.X, item.AltitudeMeters,
+                item.AltitudeReference,
                 item.SpeedMetersPerSecond, item.HoldSeconds)).ToArray());
         ThrowIfInvalid(Validate(request));
 
@@ -186,6 +189,7 @@ public sealed class DatabaseMissionService(
             Sequence = index + 1,
             Location = PersistenceMapper.Point(item.Latitude, item.Longitude),
             AltitudeMeters = item.AltitudeMeters,
+            AltitudeReference = item.AltitudeReference,
             SpeedMetersPerSecond = item.SpeedMetersPerSecond,
             HoldSeconds = item.HoldSeconds
         }).ToList();

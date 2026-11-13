@@ -10,6 +10,12 @@ export type FlightState =
   | "Charging"
   | "Fault";
 
+export type AltitudeReference =
+  | "Wgs84Ellipsoid"
+  | "MeanSeaLevel"
+  | "RelativeToHome"
+  | "RelativeToTerrain";
+
 export type CommandStatus =
   | "Created"
   | "Accepted"
@@ -71,6 +77,7 @@ export interface DockSummary {
   lastSeenAt: string;
   latitude: number;
   longitude: number;
+  ellipsoidHeightMeters: number;
   pairedVehicleId: string;
   occupiedVehicleId?: string;
 }
@@ -84,6 +91,16 @@ export interface VehicleTelemetry {
   latitude: number;
   longitude: number;
   altitudeMeters: number;
+  altitudeReference: AltitudeReference;
+  ellipsoidHeightMeters?: number;
+  amslAltitudeMeters?: number;
+  terrainElevationMeters?: number;
+  terrainClearanceMeters?: number;
+  verticalSpeedMetersPerSecond?: number;
+  pitchDegrees?: number;
+  rollDegrees?: number;
+  horizontalAccuracyMeters?: number;
+  verticalAccuracyMeters?: number;
   groundSpeedMetersPerSecond: number;
   headingDegrees: number;
   batteryPercent: number;
@@ -177,6 +194,7 @@ export interface MissionWaypointInput {
   latitude: number;
   longitude: number;
   altitudeMeters: number;
+  altitudeReference: AltitudeReference;
   speedMetersPerSecond: number;
   holdSeconds: number;
 }

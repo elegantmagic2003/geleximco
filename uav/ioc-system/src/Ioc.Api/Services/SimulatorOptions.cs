@@ -4,6 +4,6 @@ public sealed class SimulatorOptions
 {
     public const string SectionName = "Simulator";
 
-    public double TimeScale { get; init; } = 10;
+    public double TimeScale { get; init; } = 1;
     public int PositionUpdateIntervalMilliseconds { get; init; } = 250;
 }
