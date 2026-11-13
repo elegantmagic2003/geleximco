@@ -278,6 +278,7 @@ th, td { padding: 10px 14px; border-bottom: 1px solid var(--line); }
 .cesium-loading { position: absolute; inset: 0; display: grid; place-items: center; color: #8fa8b1; background: #061017; font: 650 10px ui-monospace, SFMono-Regular, Consolas, monospace; letter-spacing: .08em; }
 .cesium-map .cesium-viewer-bottom { bottom: 30px; }
 .cesium-terrain-note { position: absolute; z-index: 3; right: 12px; bottom: 38px; padding: 7px 9px; color: #8fa8b1; background: rgba(7, 17, 24, .86); border: 1px solid var(--line); font: 650 8px ui-monospace, SFMono-Regular, Consolas, monospace; letter-spacing: .07em; pointer-events: none; }
+.cesium-navigation-hint { position: absolute; z-index: 3; left: 12px; bottom: 38px; padding: 7px 9px; color: #91aab3; background: rgba(7, 17, 24, .82); border: 1px solid var(--line); font: 600 8px ui-monospace, SFMono-Regular, Consolas, monospace; letter-spacing: .04em; pointer-events: none; }
 .mission-map.adding .maplibregl-canvas { cursor: crosshair; }
 .mission-map.alerting .maplibregl-canvas { cursor: crosshair; }
 .map-instruction { position: absolute; z-index: 4; left: 12px; bottom: 12px; padding: 8px 10px; display: flex; align-items: center; gap: 7px; color: #b9c8cd; background: rgba(7, 17, 24, .9); border: 1px solid var(--line); font-size: 9px; }

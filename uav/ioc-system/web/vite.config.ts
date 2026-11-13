@@ -3,7 +3,11 @@ import react from "@vitejs/plugin-react";
 import { viteStaticCopy } from "vite-plugin-static-copy";
 
 const cesiumBuild = "node_modules/cesium/Build/Cesium";
-const cesiumBaseUrl = "cesiumStatic";
+const cesiumCopyRoot = "cesiumStatic";
+// vite-plugin-static-copy keeps the source directory tree under its
+// destination, so this is the directory that actually contains Assets,
+// Workers, Widgets and ThirdParty at runtime.
+const cesiumBaseUrl = `${cesiumCopyRoot}/${cesiumBuild}`;
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, ".", "");
@@ -17,7 +21,7 @@ export default defineConfig(({ mode }) => {
     viteStaticCopy({
       targets: ["Workers", "ThirdParty", "Assets", "Widgets"].map((directory) => ({
         src: `${cesiumBuild}/${directory}`,
-        dest: cesiumBaseUrl,
+        dest: cesiumCopyRoot,
       })),
     }),
   ],

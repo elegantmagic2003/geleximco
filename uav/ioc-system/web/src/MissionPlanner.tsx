@@ -265,9 +265,15 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
       },
       center: initialDock ? [initialDock.longitude, initialDock.latitude] : [105.8614, 20.9912],
       zoom: 14.5,
+      bearing: 0,
       pitch: 0,
+      maxPitch: 0,
+      dragRotate: false,
+      touchPitch: false,
+      pitchWithRotate: false,
     });
-    map.addControl(new NavigationControl({ visualizePitch: true }), "top-right");
+    map.touchZoomRotate.disableRotation();
+    map.addControl(new NavigationControl({ showCompass: false, showZoom: true }), "top-right");
     map.on("load", () => {
       map.addSource("mission-route", {
         type: "geojson",

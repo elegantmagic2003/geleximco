@@ -1,11 +1,15 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
+  CameraEventType,
   Cartesian2,
   Cartesian3,
   Color,
+  createGooglePhotorealistic3DTileset,
+  createOsmBuildingsAsync,
   HeightReference,
   ImageryLayer,
   Ion,
+  KeyboardEventModifier,
   Math as CesiumMath,
   OpenStreetMapImageryProvider,
   Terrain,
@@ -79,10 +83,13 @@ export default function CesiumMissionView({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const viewerRef = useRef<Viewer | null>(null);
   const hasPositionedCameraRef = useRef(false);
+  const [sceneStatus, setSceneStatus] = useState("ĐANG TẢI GOOGLE PHOTOREALISTIC 3D");
 
   useEffect(() => {
     if (!containerRef.current || viewerRef.current) return;
+    let disposed = false;
     const token = import.meta.env.VITE_CESIUM_ION_TOKEN?.trim();
+    const googleMapsApiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY?.trim();
     if (token) Ion.defaultAccessToken = token;
 
     const viewer = new Viewer(containerRef.current, {
@@ -99,13 +106,96 @@ export default function CesiumMissionView({
       sceneModePicker: false,
       selectionIndicator: false,
       timeline: false,
-      terrain: token ? Terrain.fromWorldTerrain() : undefined,
+      terrain: Terrain.fromWorldTerrain(),
     });
     viewer.scene.globe.depthTestAgainstTerrain = true;
     viewer.scene.globe.enableLighting = true;
+    const cameraController = viewer.scene.screenSpaceCameraController;
+    cameraController.enableRotate = true;
+    cameraController.enableTranslate = true;
+    cameraController.enableTilt = true;
+    cameraController.enableLook = true;
+    cameraController.enableZoom = true;
+    cameraController.minimumZoomDistance = 3;
+    cameraController.rotateEventTypes = CameraEventType.LEFT_DRAG;
+    cameraController.tiltEventTypes = [CameraEventType.RIGHT_DRAG, CameraEventType.MIDDLE_DRAG];
+    cameraController.zoomEventTypes = [CameraEventType.WHEEL, CameraEventType.PINCH];
+    cameraController.lookEventTypes = [{
+      eventType: CameraEventType.LEFT_DRAG,
+      modifier: KeyboardEventModifier.SHIFT,
+    }];
     viewerRef.current = viewer;
 
+    const loadRealWorldScene = async () => {
+      let googleLoaded = false;
+      let googleErrorMessage: string | undefined;
+      try {
+        const tileset = await createGooglePhotorealistic3DTileset(
+          {
+            key: googleMapsApiKey || undefined,
+            onlyUsingWithGoogleGeocoder: true,
+          },
+          {
+            dynamicScreenSpaceError: true,
+            maximumScreenSpaceError: 12,
+            showCreditsOnScreen: true,
+          },
+        );
+        if (disposed || viewer.isDestroyed()) {
+          tileset.destroy();
+          return;
+        }
+
+        viewer.scene.primitives.add(tileset);
+        // Photorealistic tiles already contain both terrain and surface imagery.
+        viewer.scene.globe.show = false;
+        if (viewer.scene.skyAtmosphere) viewer.scene.skyAtmosphere.show = true;
+        googleLoaded = true;
+      } catch (photorealisticError) {
+        console.warn("Google Photorealistic 3D Tiles could not be loaded; using OSM Buildings.", photorealisticError);
+        googleErrorMessage = photorealisticError instanceof Error
+          ? photorealisticError.message
+          : "UNKNOWN ERROR";
+      }
+
+      try {
+        // Google has terrain but no published 3D surface coverage in Vietnam.
+        // OSM Buildings supplies extruded footprints and estimated heights.
+        const buildings = await createOsmBuildingsAsync({
+          defaultColor: Color.fromCssColorString("#c4c8c4"),
+          enableShowOutline: true,
+          showOutline: true,
+        });
+        if (disposed || viewer.isDestroyed()) {
+          buildings.destroy();
+          return;
+        }
+
+        viewer.scene.primitives.add(buildings);
+        setSceneStatus(
+          googleLoaded
+            ? `GOOGLE IMAGERY + OSM 3D BUILDINGS${googleMapsApiKey || token ? "" : " · EVALUATION TOKEN"}`
+            : `OSM 3D BUILDINGS · GOOGLE: ${googleErrorMessage?.toUpperCase() ?? "UNAVAILABLE"}`,
+        );
+      } catch (buildingsError) {
+        console.error("Cesium OSM Buildings could not be loaded.", buildingsError);
+        if (!disposed) {
+          setSceneStatus(
+            googleLoaded
+              ? "GOOGLE TERRAIN · OSM BUILDINGS UNAVAILABLE"
+              : "3D CONTENT UNAVAILABLE · CHECK TOKEN / NETWORK",
+          );
+        }
+      }
+    };
+    // React Strict Mode mounts, cleans up and mounts effects again in
+    // development. Deferring the request lets the probe mount cancel before
+    // Cesium starts fetching the same cached ion Resource twice.
+    const loadTimer = window.setTimeout(() => void loadRealWorldScene(), 0);
+
     return () => {
+      disposed = true;
+      window.clearTimeout(loadTimer);
       viewer.destroy();
       viewerRef.current = null;
       hasPositionedCameraRef.current = false;
@@ -126,7 +216,7 @@ export default function CesiumMissionView({
           position: Cartesian3.fromDegrees(dock.longitude, dock.latitude, dock.ellipsoidHeightMeters),
           point: {
             color: dock.online ? Color.fromCssColorString("#42d9cb") : Color.fromCssColorString("#6d7f86"),
-            heightReference: HeightReference.NONE,
+            heightReference: HeightReference.CLAMP_TO_GROUND,
             outlineColor: Color.fromCssColorString("#071118"),
             outlineWidth: 2,
             pixelSize: dock.id === homeDock?.id ? 14 : 10,
@@ -135,7 +225,7 @@ export default function CesiumMissionView({
             backgroundColor: Color.fromCssColorString("#071118").withAlpha(0.78),
             fillColor: Color.WHITE,
             font: "12px sans-serif",
-            heightReference: HeightReference.NONE,
+            heightReference: HeightReference.CLAMP_TO_GROUND,
             pixelOffset: new Cartesian2(0, -20),
             showBackground: true,
             text: dock.id === homeDock?.id ? `${dock.id} · HOME` : dock.id,
@@ -279,10 +369,9 @@ export default function CesiumMissionView({
   return (
     <div className="cesium-mission-view">
       <div ref={containerRef} className="cesium-map" />
+      <div className="cesium-navigation-hint">KÉO TRÁI: DI CHUYỂN · KÉO PHẢI/GIỮA: XOAY &amp; NGHIÊNG · SHIFT + KÉO: NHÌN · LĂN: ZOOM</div>
       <div className="cesium-terrain-note">
-        {import.meta.env.VITE_CESIUM_ION_TOKEN
-          ? "CESIUM WORLD TERRAIN"
-          : "3D ELLIPSOID · Set VITE_CESIUM_ION_TOKEN for terrain"}
+        {sceneStatus}
       </div>
     </div>
   );

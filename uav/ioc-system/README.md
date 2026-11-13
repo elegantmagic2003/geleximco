@@ -164,7 +164,7 @@ Planner có hai chế độ xem dùng chung dữ liệu tọa độ WGS84:
 - `2D` dùng MapLibre để vẽ và chỉnh sửa waypoint.
 - `3D` dùng CesiumJS để kiểm tra không gian tuyến, UAV, Dock và cảnh báo. Chế độ này hiện chỉ để xem, không chỉnh sửa waypoint.
 
-Cesium chạy được trên ellipsoid mặc định mà không cần token. Để thử Cesium World Terrain, đặt `VITE_CESIUM_ION_TOKEN` trong `web/.env.local`; đây chỉ là cấu hình phát triển, không được commit token vào repository.
+Chế độ 3D ghép Google Photorealistic/terrain imagery với Cesium OSM Buildings. Google hiện chưa công bố 3D surface coverage tại Việt Nam nên riêng Google Tiles thường chỉ cho ảnh phủ trên địa hình; OSM Buildings bổ sung footprint công trình cùng độ cao thật hoặc `estimatedHeight`. Nếu Google không tải được, ứng dụng vẫn giữ OSM Buildings trên Cesium World Terrain. Token đánh giá đi kèm CesiumJS chỉ phù hợp để phát triển nhanh; để demo ổn định, sao chép `web/.env.example` thành `web/.env.local` rồi cấu hình `VITE_CESIUM_ION_TOKEN`. Có thể dùng trực tiếp Google Map Tiles API bằng `VITE_GOOGLE_MAPS_API_KEY`, nhưng Google Cloud project phải bật billing và Map Tiles API. Không commit các token/key này vào repository.
 
 ### Quy ước độ cao
 
