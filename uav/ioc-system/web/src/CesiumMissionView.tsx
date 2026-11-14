@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   CameraEventType,
+  Cartographic,
   Cartesian2,
   Cartesian3,
   Color,
@@ -14,6 +15,7 @@ import {
   KeyboardEventModifier,
   Math as CesiumMath,
   OpenStreetMapImageryProvider,
+  sampleTerrainMostDetailed,
   Terrain,
   VerticalOrigin,
   Viewer,
@@ -39,30 +41,37 @@ interface CesiumMissionViewProps {
   visibleLayers: { vehicles: boolean; docks: boolean; alerts: boolean };
 }
 
-function heightReference(reference: AltitudeReference) {
-  if (reference === "RelativeToTerrain") return HeightReference.RELATIVE_TO_TERRAIN;
-  return HeightReference.NONE;
-}
-
-function displayHeight(
+function absoluteHeight(
   altitudeMeters: number,
   reference: AltitudeReference,
   homeEllipsoidHeightMeters: number,
+  terrainEllipsoidHeightMeters = homeEllipsoidHeightMeters,
 ) {
-  if (reference === "RelativeToHome" || reference === "RelativeToTerrain") {
-    return homeEllipsoidHeightMeters + altitudeMeters;
-  }
+  if (reference === "RelativeToHome") return homeEllipsoidHeightMeters + altitudeMeters;
+  if (reference === "RelativeToTerrain") return terrainEllipsoidHeightMeters + altitudeMeters;
   return altitudeMeters;
 }
 
-function entityHeight(
-  altitudeMeters: number,
-  reference: AltitudeReference,
+function vehicleDisplayPosition(
+  telemetry: VehicleTelemetry,
   homeEllipsoidHeightMeters: number,
 ) {
-  return reference === "RelativeToTerrain"
-    ? altitudeMeters
-    : displayHeight(altitudeMeters, reference, homeEllipsoidHeightMeters);
+  if (telemetry.altitudeReference === "Wgs84Ellipsoid" && telemetry.ellipsoidHeightMeters !== undefined) {
+    return { height: telemetry.ellipsoidHeightMeters, heightReference: HeightReference.NONE };
+  }
+  if (telemetry.altitudeReference === "RelativeToTerrain") {
+    if (telemetry.terrainElevationMeters !== undefined) {
+      return {
+        height: telemetry.terrainElevationMeters + telemetry.altitudeMeters,
+        heightReference: HeightReference.NONE,
+      };
+    }
+    return { height: telemetry.altitudeMeters, heightReference: HeightReference.RELATIVE_TO_TERRAIN };
+  }
+  return {
+    height: absoluteHeight(telemetry.altitudeMeters, telemetry.altitudeReference, homeEllipsoidHeightMeters),
+    heightReference: HeightReference.NONE,
+  };
 }
 
 function severityColor(severity: TrafficAlert["severity"]) {
@@ -70,6 +79,13 @@ function severityColor(severity: TrafficAlert["severity"]) {
   if (severity === "High") return Color.fromCssColorString("#ff995b");
   if (severity === "Medium") return Color.fromCssColorString("#f3b85c");
   return Color.fromCssColorString("#f4dd78");
+}
+
+function removeEntitiesByPrefix(viewer: Viewer, prefix: string) {
+  viewer.entities.values
+    .filter((entity) => entity.id.startsWith(prefix))
+    .map((entity) => entity.id)
+    .forEach((id) => viewer.entities.removeById(id));
 }
 
 export default function CesiumMissionView({
@@ -86,9 +102,13 @@ export default function CesiumMissionView({
   const viewerRef = useRef<Viewer | null>(null);
   const hasPositionedCameraRef = useRef(false);
   const [sceneStatus, setSceneStatus] = useState("ĐANG TẢI GOOGLE PHOTOREALISTIC 3D");
-  const sceneDataRef = useRef({ vehicles, vehicleTelemetry, homeDock, selectedVehicleId });
-  sceneDataRef.current = { vehicles, vehicleTelemetry, homeDock, selectedVehicleId };
+  const [terrainRevision, setTerrainRevision] = useState(0);
+  const sceneDataRef = useRef({ vehicles, docks, vehicleTelemetry, selectedVehicleId });
+  sceneDataRef.current = { vehicles, docks, vehicleTelemetry, selectedVehicleId };
   const vehicleIdsKey = vehicles.map((vehicle) => vehicle.id).join("|");
+  const vehicleTelemetryReadyKey = vehicles
+    .map((vehicle) => `${vehicle.id}:${Boolean(vehicleTelemetry[vehicle.id])}`)
+    .join("|");
   const dockGeometryKey = docks
     .map((dock) => `${dock.id}:${dock.latitude}:${dock.longitude}:${dock.ellipsoidHeightMeters}:${dock.online}`)
     .join("|");
@@ -119,6 +139,10 @@ export default function CesiumMissionView({
     viewer.resolutionScale = 1;
     viewer.scene.globe.depthTestAgainstTerrain = true;
     viewer.scene.globe.enableLighting = true;
+    const onTerrainProviderChanged = () => {
+      if (!disposed) setTerrainRevision((revision) => revision + 1);
+    };
+    viewer.scene.globe.terrainProviderChanged.addEventListener(onTerrainProviderChanged);
     const managedTilesets: Array<{ maximumScreenSpaceError: number }> = [];
     const lowerDetailWhileMoving = () => {
       viewer.resolutionScale = 0.85;
@@ -223,28 +247,27 @@ export default function CesiumMissionView({
       const sceneData = sceneDataRef.current;
       if (sceneData.vehicleTelemetry === lastRenderedTelemetry || viewer.isDestroyed()) return;
       lastRenderedTelemetry = sceneData.vehicleTelemetry;
-      const homeEllipsoidHeight = sceneData.homeDock?.ellipsoidHeightMeters ?? 0;
 
       sceneData.vehicles.forEach((vehicle) => {
         const telemetry = sceneData.vehicleTelemetry[vehicle.id];
         const entity = viewer.entities.getById(`vehicle-${vehicle.id}`);
         if (!telemetry || !entity) return;
+        const vehicleHomeDock = sceneData.docks.find((dock) => dock.id === vehicle.homeDockId);
+        const position = vehicleDisplayPosition(telemetry, vehicleHomeDock?.ellipsoidHeightMeters ?? 0);
 
         entity.position = new ConstantPositionProperty(Cartesian3.fromDegrees(
           telemetry.longitude,
           telemetry.latitude,
-          telemetry.altitudeReference === "Wgs84Ellipsoid" && telemetry.ellipsoidHeightMeters !== undefined
-            ? telemetry.ellipsoidHeightMeters
-            : entityHeight(telemetry.altitudeMeters, telemetry.altitudeReference, homeEllipsoidHeight),
+          position.height,
         ));
         if (entity.label) {
           entity.label.text = new ConstantProperty(
             `${vehicle.id} · ${telemetry.altitudeMeters.toFixed(0)} m ${telemetry.altitudeReference.toUpperCase()}`,
           );
-          entity.label.heightReference = new ConstantProperty(heightReference(telemetry.altitudeReference));
+          entity.label.heightReference = new ConstantProperty(position.heightReference);
         }
         if (entity.point) {
-          entity.point.heightReference = new ConstantProperty(heightReference(telemetry.altitudeReference));
+          entity.point.heightReference = new ConstantProperty(position.heightReference);
         }
       });
     }, 200);
@@ -253,6 +276,7 @@ export default function CesiumMissionView({
       disposed = true;
       window.clearTimeout(loadTimer);
       window.clearInterval(telemetryRenderTimer);
+      viewer.scene.globe.terrainProviderChanged.removeEventListener(onTerrainProviderChanged);
       viewer.destroy();
       viewerRef.current = null;
       hasPositionedCameraRef.current = false;
@@ -262,119 +286,149 @@ export default function CesiumMissionView({
   useEffect(() => {
     const viewer = viewerRef.current;
     if (!viewer) return;
-    viewer.entities.removeAll();
+    removeEntitiesByPrefix(viewer, "dock-");
+    if (!visibleLayers.docks) return;
 
-    const homeEllipsoidHeight = homeDock?.ellipsoidHeightMeters ?? 0;
-    if (visibleLayers.docks) {
-      docks.forEach((dock) => {
-        viewer.entities.add({
-          id: `dock-${dock.id}`,
-          name: dock.id,
-          position: Cartesian3.fromDegrees(dock.longitude, dock.latitude, dock.ellipsoidHeightMeters),
-          point: {
-            color: dock.online ? Color.fromCssColorString("#42d9cb") : Color.fromCssColorString("#6d7f86"),
-            heightReference: HeightReference.CLAMP_TO_GROUND,
-            outlineColor: Color.fromCssColorString("#071118"),
-            outlineWidth: 2,
-            pixelSize: dock.id === homeDock?.id ? 14 : 10,
-          },
-          label: {
-            backgroundColor: Color.fromCssColorString("#071118").withAlpha(0.78),
-            fillColor: Color.WHITE,
-            font: "12px sans-serif",
-            heightReference: HeightReference.CLAMP_TO_GROUND,
-            pixelOffset: new Cartesian2(0, -20),
-            showBackground: true,
-            text: dock.id === homeDock?.id ? `${dock.id} · HOME` : dock.id,
-            verticalOrigin: VerticalOrigin.BOTTOM,
-          },
-        });
+    docks.forEach((dock) => {
+      viewer.entities.add({
+        id: `dock-${dock.id}`,
+        name: dock.id,
+        position: Cartesian3.fromDegrees(dock.longitude, dock.latitude, dock.ellipsoidHeightMeters),
+        point: {
+          color: dock.online ? Color.fromCssColorString("#42d9cb") : Color.fromCssColorString("#6d7f86"),
+          heightReference: HeightReference.CLAMP_TO_GROUND,
+          outlineColor: Color.fromCssColorString("#071118"),
+          outlineWidth: 2,
+          pixelSize: dock.id === homeDock?.id ? 14 : 10,
+        },
+        label: {
+          backgroundColor: Color.fromCssColorString("#071118").withAlpha(0.78),
+          fillColor: Color.WHITE,
+          font: "12px sans-serif",
+          heightReference: HeightReference.CLAMP_TO_GROUND,
+          pixelOffset: new Cartesian2(0, -20),
+          showBackground: true,
+          text: dock.id === homeDock?.id ? `${dock.id} · HOME` : dock.id,
+          verticalOrigin: VerticalOrigin.BOTTOM,
+        },
       });
-    }
+    });
+  }, [dockGeometryKey, homeDock?.id, visibleLayers.docks]);
 
-    if (visibleLayers.vehicles) {
-      vehicles.forEach((vehicle) => {
-        const telemetry = vehicleTelemetry[vehicle.id];
-        if (!telemetry) return;
-        viewer.entities.add({
-          id: `vehicle-${vehicle.id}`,
-          name: vehicle.id,
-          position: Cartesian3.fromDegrees(
-            telemetry.longitude,
-            telemetry.latitude,
-            telemetry.altitudeReference === "Wgs84Ellipsoid" && telemetry.ellipsoidHeightMeters !== undefined
-              ? telemetry.ellipsoidHeightMeters
-              : entityHeight(
-              telemetry.altitudeMeters,
-              telemetry.altitudeReference,
-              homeEllipsoidHeight,
-              ),
-          ),
-          point: {
-            color: vehicle.id === selectedVehicleId
-              ? Color.fromCssColorString("#ffffff")
-              : Color.fromCssColorString("#69a9ff"),
-            heightReference: heightReference(telemetry.altitudeReference),
-            outlineColor: Color.fromCssColorString("#071118"),
-            outlineWidth: 2,
-            pixelSize: vehicle.id === selectedVehicleId ? 14 : 10,
-          },
-          label: {
-            backgroundColor: Color.fromCssColorString("#071118").withAlpha(0.8),
-            fillColor: Color.WHITE,
-            font: "12px sans-serif",
-            heightReference: heightReference(telemetry.altitudeReference),
-            pixelOffset: new Cartesian2(0, -22),
-            showBackground: true,
-            text: `${vehicle.id} · ${telemetry.altitudeMeters.toFixed(0)} m ${telemetry.altitudeReference.toUpperCase()}`,
-            verticalOrigin: VerticalOrigin.BOTTOM,
-          },
-        });
+  useEffect(() => {
+    const viewer = viewerRef.current;
+    if (!viewer) return;
+    removeEntitiesByPrefix(viewer, "vehicle-");
+    if (!visibleLayers.vehicles) return;
+
+    vehicles.forEach((vehicle) => {
+      const telemetry = vehicleTelemetry[vehicle.id];
+      if (!telemetry) return;
+      const vehicleHomeDock = docks.find((dock) => dock.id === vehicle.homeDockId);
+      const position = vehicleDisplayPosition(telemetry, vehicleHomeDock?.ellipsoidHeightMeters ?? 0);
+      viewer.entities.add({
+        id: `vehicle-${vehicle.id}`,
+        name: vehicle.id,
+        position: Cartesian3.fromDegrees(telemetry.longitude, telemetry.latitude, position.height),
+        point: {
+          color: vehicle.id === selectedVehicleId
+            ? Color.fromCssColorString("#ffffff")
+            : Color.fromCssColorString("#69a9ff"),
+          heightReference: position.heightReference,
+          outlineColor: Color.fromCssColorString("#071118"),
+          outlineWidth: 2,
+          pixelSize: vehicle.id === selectedVehicleId ? 14 : 10,
+        },
+        label: {
+          backgroundColor: Color.fromCssColorString("#071118").withAlpha(0.8),
+          fillColor: Color.WHITE,
+          font: "12px sans-serif",
+          heightReference: position.heightReference,
+          pixelOffset: new Cartesian2(0, -22),
+          showBackground: true,
+          text: `${vehicle.id} · ${telemetry.altitudeMeters.toFixed(0)} m ${telemetry.altitudeReference.toUpperCase()}`,
+          verticalOrigin: VerticalOrigin.BOTTOM,
+        },
       });
-    }
+    });
+  }, [dockGeometryKey, selectedVehicleId, vehicleIdsKey, vehicleTelemetryReadyKey, visibleLayers.vehicles]);
 
-    if (visibleLayers.alerts) {
-      alerts.forEach((alert) => {
-        viewer.entities.add({
-          id: `alert-${alert.id}`,
-          name: alert.title,
-          position: Cartesian3.fromDegrees(alert.longitude, alert.latitude),
-          point: {
-            color: severityColor(alert.severity),
-            heightReference: HeightReference.CLAMP_TO_GROUND,
-            outlineColor: Color.fromCssColorString("#071118"),
-            outlineWidth: 2,
-            pixelSize: 11,
-          },
-          label: {
-            backgroundColor: Color.fromCssColorString("#071118").withAlpha(0.8),
-            fillColor: severityColor(alert.severity),
-            font: "11px sans-serif",
-            heightReference: HeightReference.CLAMP_TO_GROUND,
-            pixelOffset: new Cartesian2(0, -20),
-            showBackground: true,
-            text: `${alert.code} · ${alert.severity}`,
-            verticalOrigin: VerticalOrigin.BOTTOM,
-          },
-        });
+  useEffect(() => {
+    const viewer = viewerRef.current;
+    if (!viewer) return;
+    removeEntitiesByPrefix(viewer, "alert-");
+    if (!visibleLayers.alerts) return;
+
+    alerts.forEach((alert) => {
+      viewer.entities.add({
+        id: `alert-${alert.id}`,
+        name: alert.title,
+        position: Cartesian3.fromDegrees(alert.longitude, alert.latitude),
+        point: {
+          color: severityColor(alert.severity),
+          heightReference: HeightReference.CLAMP_TO_GROUND,
+          outlineColor: Color.fromCssColorString("#071118"),
+          outlineWidth: 2,
+          pixelSize: 11,
+        },
+        label: {
+          backgroundColor: Color.fromCssColorString("#071118").withAlpha(0.8),
+          fillColor: severityColor(alert.severity),
+          font: "11px sans-serif",
+          heightReference: HeightReference.CLAMP_TO_GROUND,
+          pixelOffset: new Cartesian2(0, -20),
+          showBackground: true,
+          text: `${alert.code} · ${alert.severity}`,
+          verticalOrigin: VerticalOrigin.BOTTOM,
+        },
       });
-    }
+    });
+  }, [alerts, visibleLayers.alerts]);
 
-    if (homeDock && waypoints.length > 0) {
-      const routePositions = [
-        Cartesian3.fromDegrees(homeDock.longitude, homeDock.latitude, homeDock.ellipsoidHeightMeters),
-        ...waypoints.map((waypoint) => Cartesian3.fromDegrees(
-          waypoint.longitude,
-          waypoint.latitude,
-          displayHeight(waypoint.altitudeMeters, waypoint.altitudeReference, homeEllipsoidHeight),
-        )),
-        Cartesian3.fromDegrees(homeDock.longitude, homeDock.latitude, homeDock.ellipsoidHeightMeters),
-      ];
+  useEffect(() => {
+    const viewer = viewerRef.current;
+    if (!viewer) return;
+    let cancelled = false;
+    viewer.entities.removeById("mission-route-3d");
+    removeEntitiesByPrefix(viewer, "waypoint-");
+    if (!homeDock || waypoints.length === 0) return;
+
+    const addMissionGeometry = async () => {
+      const homeEllipsoidHeight = homeDock.ellipsoidHeightMeters;
+      let sampledTerrain = waypoints.map(() => homeEllipsoidHeight);
+      if (waypoints.some((waypoint) => waypoint.altitudeReference === "RelativeToTerrain")) {
+        try {
+          const samples = await sampleTerrainMostDetailed(
+            viewer.terrainProvider,
+            waypoints.map((waypoint) => Cartographic.fromDegrees(waypoint.longitude, waypoint.latitude)),
+          );
+          sampledTerrain = samples.map((sample) => sample.height ?? homeEllipsoidHeight);
+        } catch (error) {
+          console.warn("Waypoint terrain heights could not be sampled; using Home Dock height.", error);
+        }
+      }
+      if (cancelled || viewer.isDestroyed()) return;
+
+      const waypointHeights = waypoints.map((waypoint, index) => absoluteHeight(
+        waypoint.altitudeMeters,
+        waypoint.altitudeReference,
+        homeEllipsoidHeight,
+        sampledTerrain[index],
+      ));
+      const homePosition = Cartesian3.fromDegrees(homeDock.longitude, homeDock.latitude, homeEllipsoidHeight);
       viewer.entities.add({
         id: "mission-route-3d",
         polyline: {
           material: Color.fromCssColorString("#42d9cb"),
-          positions: routePositions,
+          positions: [
+            homePosition,
+            ...waypoints.map((waypoint, index) => Cartesian3.fromDegrees(
+              waypoint.longitude,
+              waypoint.latitude,
+              waypointHeights[index],
+            )),
+            homePosition,
+          ],
           width: 4,
         },
       });
@@ -382,14 +436,10 @@ export default function CesiumMissionView({
       waypoints.forEach((waypoint, index) => {
         viewer.entities.add({
           id: `waypoint-${index + 1}`,
-          position: Cartesian3.fromDegrees(
-            waypoint.longitude,
-            waypoint.latitude,
-            entityHeight(waypoint.altitudeMeters, waypoint.altitudeReference, homeEllipsoidHeight),
-          ),
+          position: Cartesian3.fromDegrees(waypoint.longitude, waypoint.latitude, waypointHeights[index]),
           point: {
             color: Color.fromCssColorString("#f3b85c"),
-            heightReference: heightReference(waypoint.altitudeReference),
+            heightReference: HeightReference.NONE,
             outlineColor: Color.fromCssColorString("#071118"),
             outlineWidth: 2,
             pixelSize: 12,
@@ -397,31 +447,35 @@ export default function CesiumMissionView({
           label: {
             fillColor: Color.WHITE,
             font: "12px sans-serif",
-            heightReference: heightReference(waypoint.altitudeReference),
+            heightReference: HeightReference.NONE,
             pixelOffset: new Cartesian2(0, -18),
             text: `WP ${index + 1} · ${waypoint.altitudeMeters} m ${waypoint.altitudeReference.toUpperCase()}`,
             verticalOrigin: VerticalOrigin.BOTTOM,
           },
         });
       });
-    }
+    };
+    void addMissionGeometry();
+    return () => { cancelled = true; };
+  }, [dockGeometryKey, homeDock?.id, terrainRevision, waypoints]);
 
-    if (!hasPositionedCameraRef.current) {
-      const selectedTelemetry = vehicleTelemetry[selectedVehicleId];
-      const longitude = selectedTelemetry?.longitude ?? homeDock?.longitude ?? docks[0]?.longitude ?? 105.8614;
-      const latitude = selectedTelemetry?.latitude ?? homeDock?.latitude ?? docks[0]?.latitude ?? 20.9912;
-      viewer.camera.flyTo({
-        destination: Cartesian3.fromDegrees(longitude, latitude, 1_500),
-        orientation: {
-          heading: 0,
-          pitch: CesiumMath.toRadians(-45),
-          roll: 0,
-        },
-        duration: 0,
-      });
-      hasPositionedCameraRef.current = true;
-    }
-  }, [alerts, dockGeometryKey, homeDock?.id, selectedVehicleId, vehicleIdsKey, visibleLayers, waypoints]);
+  useEffect(() => {
+    const viewer = viewerRef.current;
+    if (!viewer || hasPositionedCameraRef.current) return;
+    const selectedTelemetry = vehicleTelemetry[selectedVehicleId];
+    const longitude = selectedTelemetry?.longitude ?? homeDock?.longitude ?? docks[0]?.longitude ?? 105.8614;
+    const latitude = selectedTelemetry?.latitude ?? homeDock?.latitude ?? docks[0]?.latitude ?? 20.9912;
+    viewer.camera.flyTo({
+      destination: Cartesian3.fromDegrees(longitude, latitude, 1_500),
+      orientation: {
+        heading: 0,
+        pitch: CesiumMath.toRadians(-45),
+        roll: 0,
+      },
+      duration: 0,
+    });
+    hasPositionedCameraRef.current = true;
+  }, [homeDock?.id, selectedVehicleId, vehicleIdsKey]);
 
   return (
     <div className="cesium-mission-view">
