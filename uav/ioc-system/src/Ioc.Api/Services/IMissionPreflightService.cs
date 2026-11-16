@@ -20,9 +20,29 @@ public interface ITerrainElevationProvider
         CancellationToken cancellationToken = default);
 }
 
+public interface IObstacleDataProvider
+{
+    Task<ObstacleProfile> SampleBuildingsAsync(
+        IReadOnlyList<GeoCoordinate> positions,
+        double horizontalBufferMeters,
+        CancellationToken cancellationToken = default);
+}
+
 public sealed record GeoCoordinate(double Latitude, double Longitude);
 
 public sealed record TerrainElevationSample(
     double Latitude,
     double Longitude,
     double EllipsoidHeightMeters);
+
+public sealed record ObstacleSurfaceSample(
+    double Latitude,
+    double Longitude,
+    double MaximumHeightAboveGroundMeters,
+    IReadOnlyList<string> ObstacleIds);
+
+public sealed record ObstacleProfile(
+    string Source,
+    DateTimeOffset RetrievedAt,
+    int ObstacleCount,
+    IReadOnlyList<ObstacleSurfaceSample> Samples);

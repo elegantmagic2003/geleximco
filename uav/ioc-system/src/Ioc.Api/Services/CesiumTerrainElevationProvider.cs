@@ -157,7 +157,11 @@ public sealed class CesiumTerrainElevationProvider(
         if (response.StatusCode == HttpStatusCode.NotFound) return null;
         response.EnsureSuccessStatusCode();
 
-        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+        // HTTP decompression streams are not guaranteed to support seeking, while the
+        // quantized-mesh parser seeks between tile sections. Buffer one terrain tile
+        // before decoding; the decoded result is cached afterwards.
+        var bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken);
+        using var stream = new MemoryStream(bytes, writable: false);
         var parsed = TerrainTileParser.Parse(stream);
         var decoded = Decode(parsed, coordinates);
         cache.Set(cacheKey, decoded, TimeSpan.FromMinutes(_options.TileCacheMinutes));

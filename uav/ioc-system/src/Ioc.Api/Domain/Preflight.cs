@@ -50,6 +50,8 @@ public sealed record MissionPreflightAssessment(
     double RequiredReserveBatteryPercent,
     double? MinimumTerrainClearanceMeters,
     int TerrainSampleCount,
+    double? MinimumObstacleClearanceMeters,
+    int MappedObstacleCount,
     IReadOnlyList<PreflightCheck> Checks,
     UaPreflightResult UaResult);
 

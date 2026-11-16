@@ -5,6 +5,7 @@ using Ioc.Api.Hubs;
 using Ioc.Api.Persistence;
 using Ioc.Api.Services;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using System.Net;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -50,6 +51,8 @@ builder.Services.Configure<PreflightOptions>(
     builder.Configuration.GetSection(PreflightOptions.SectionName));
 builder.Services.Configure<CesiumTerrainOptions>(
     builder.Configuration.GetSection(CesiumTerrainOptions.SectionName));
+builder.Services.Configure<OsmBuildingsOptions>(
+    builder.Configuration.GetSection(OsmBuildingsOptions.SectionName));
 builder.Services.Configure<MediaGatewayOptions>(
     builder.Configuration.GetSection(MediaGatewayOptions.SectionName));
 builder.Services.AddHttpClient<IMediaStreamService, MediaMtxStreamService>();
@@ -59,6 +62,13 @@ builder.Services.AddHttpClient<ITerrainElevationProvider, CesiumTerrainElevation
         AutomaticDecompression = DecompressionMethods.GZip |
             DecompressionMethods.Deflate |
             DecompressionMethods.Brotli
+    });
+builder.Services.AddHttpClient<IObstacleDataProvider, OsmBuildingObstacleProvider>()
+    .ConfigureHttpClient((services, client) =>
+    {
+        var options = services.GetRequiredService<IOptions<OsmBuildingsOptions>>().Value;
+        client.Timeout = TimeSpan.FromSeconds(options.RequestTimeoutSeconds + 5);
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("Geleximco-IOC/0.1");
     });
 
 var app = builder.Build();

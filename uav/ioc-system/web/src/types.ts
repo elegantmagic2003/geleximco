@@ -289,6 +289,8 @@ export interface MissionPreflightAssessment {
   requiredReserveBatteryPercent: number;
   minimumTerrainClearanceMeters?: number;
   terrainSampleCount: number;
+  minimumObstacleClearanceMeters?: number;
+  mappedObstacleCount: number;
   checks: PreflightCheck[];
   uaResult: UaPreflightResult;
 }

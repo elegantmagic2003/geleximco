@@ -7,6 +7,7 @@ public sealed class MissionPreflightService(
     IMissionService missions,
     IUaGateway gateway,
     ITerrainElevationProvider terrain,
+    IObstacleDataProvider obstacles,
     IOptions<PreflightOptions> options,
     ILogger<MissionPreflightService> logger) : IMissionPreflightService
 {
@@ -164,6 +165,73 @@ public sealed class MissionPreflightService(
             }
         }
 
+        double? minimumObstacleClearance = null;
+        var mappedObstacleCount = 0;
+        if (dock is not null && mission.Waypoints.Count > 0)
+        {
+            try
+            {
+                var obstacleRoute = BuildTerrainRoute(
+                    mission, dock, _options.ObstacleSampleSpacingMeters);
+                var positions = obstacleRoute.Select(item => item.Position).ToArray();
+                var elevations = await terrain.SampleAsync(positions, cancellationToken);
+                var obstacleProfile = await obstacles.SampleBuildingsAsync(
+                    positions,
+                    _options.ObstacleHorizontalBufferMeters,
+                    cancellationToken);
+                if (obstacleProfile.Samples.Count != obstacleRoute.Count)
+                    throw new InvalidOperationException("Obstacle provider returned an incomplete route profile.");
+
+                mappedObstacleCount = obstacleProfile.ObstacleCount;
+                var flightHeights = CalculateFlightHeights(
+                    obstacleRoute, elevations, _options.ReturnToHomeAltitudeMeters);
+                var buildingClearances = obstacleProfile.Samples
+                    .Select((sample, index) => new
+                    {
+                        Sample = sample,
+                        Clearance = flightHeights[index] -
+                            (elevations[index].EllipsoidHeightMeters + sample.MaximumHeightAboveGroundMeters)
+                    })
+                    .Where(item => item.Sample.ObstacleIds.Count > 0)
+                    .ToArray();
+
+                if (buildingClearances.Length == 0)
+                {
+                    AddCheck(checks, "BUILDING_CLEARANCE", "Mapped building clearance", true,
+                        "No mapped OSM building intersects the configured flight corridor.",
+                        "A mapped building intersects the flight corridor.");
+                }
+                else
+                {
+                    minimumObstacleClearance = buildingClearances.Min(item => item.Clearance);
+                    AddCheck(checks, "BUILDING_CLEARANCE", "Mapped building clearance",
+                        minimumObstacleClearance + 0.01 >= _options.MinimumObstacleClearanceMeters,
+                        $"Minimum clearance above mapped buildings is {minimumObstacleClearance:F1} m.",
+                        $"Minimum mapped-building clearance {minimumObstacleClearance:F1} m is below the configured limit.",
+                        minimumObstacleClearance,
+                        _options.MinimumObstacleClearanceMeters,
+                        "m");
+                }
+
+                checks.Add(new PreflightCheck(
+                    "OBSTACLE_COVERAGE_LIMITED",
+                    "Obstacle data coverage",
+                    PreflightCheckSource.Ioc,
+                    PreflightCheckStatus.Warning,
+                    "OSM building footprints are advisory and do not guarantee coverage of vegetation, power lines, cranes or temporary obstacles."));
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                logger.LogWarning(exception, "Building obstacle preflight failed for mission {MissionId}.", mission.Id);
+                checks.Add(new PreflightCheck(
+                    "BUILDING_DATA_UNAVAILABLE",
+                    "Mapped building data",
+                    PreflightCheckSource.Ioc,
+                    PreflightCheckStatus.Failed,
+                    exception.Message));
+            }
+        }
+
         UaPreflightResult uaResult;
         try
         {
@@ -203,6 +271,8 @@ public sealed class MissionPreflightService(
             _options.RequiredBatteryReservePercent,
             minimumClearance,
             terrainSampleCount,
+            minimumObstacleClearance,
+            mappedObstacleCount,
             checks,
             uaResult);
     }
@@ -234,7 +304,10 @@ public sealed class MissionPreflightService(
         return (int)Math.Ceiling(seconds);
     }
 
-    private IReadOnlyList<RouteSample> BuildTerrainRoute(MissionDefinition mission, DockSummary dock)
+    private IReadOnlyList<RouteSample> BuildTerrainRoute(
+        MissionDefinition mission,
+        DockSummary dock,
+        double? requestedSpacingMeters = null)
     {
         var nodes = new List<RouteNode>
         {
@@ -252,9 +325,11 @@ public sealed class MissionPreflightService(
             AltitudeReference.RelativeToHome,
             true));
 
-        var spacing = Math.Max(_options.TerrainSampleSpacingMeters, 1);
-        if (mission.EstimatedDistanceMeters / spacing + 1 > _options.MaximumTerrainSamples)
-            spacing = mission.EstimatedDistanceMeters / Math.Max(_options.MaximumTerrainSamples - 1, 1);
+        var spacing = Math.Max(requestedSpacingMeters ?? _options.TerrainSampleSpacingMeters, 1);
+        var routeDistance = nodes.Zip(nodes.Skip(1), (start, end) =>
+            HaversineMeters(start.Position, end.Position)).Sum();
+        if (routeDistance / spacing + 1 > _options.MaximumTerrainSamples)
+            spacing = routeDistance / Math.Max(_options.MaximumTerrainSamples - 1, 1);
 
         var samples = new List<RouteSample>();
         for (var segment = 0; segment < nodes.Count - 1; segment++)
@@ -283,15 +358,25 @@ public sealed class MissionPreflightService(
         IReadOnlyList<TerrainElevationSample> elevations,
         double returnToHomeAltitudeMeters)
     {
+        var flightHeights = CalculateFlightHeights(route, elevations, returnToHomeAltitudeMeters);
+        return flightHeights
+            .Select((height, index) => height - elevations[index].EllipsoidHeightMeters)
+            .ToArray();
+    }
+
+    private static IReadOnlyList<double> CalculateFlightHeights(
+        IReadOnlyList<RouteSample> route,
+        IReadOnlyList<TerrainElevationSample> elevations,
+        double returnToHomeAltitudeMeters)
+    {
         if (route.Count != elevations.Count)
             throw new InvalidOperationException("Terrain provider returned an incomplete route profile.");
 
-        var clearances = new double[route.Count];
+        var flightHeights = new double[route.Count];
         var homeTerrainHeight = elevations[0].EllipsoidHeightMeters;
         for (var index = 0; index < route.Count; index++)
         {
             var sample = route[index];
-            var terrainHeight = elevations[index].EllipsoidHeightMeters;
             if (sample.Start.Reference == AltitudeReference.MeanSeaLevel ||
                 sample.End.Reference == AltitudeReference.MeanSeaLevel)
             {
@@ -309,10 +394,10 @@ public sealed class MissionPreflightService(
                 startHeight = Math.Max(startHeight, returnHeight);
                 endHeight = returnHeight;
             }
-            clearances[index] = Lerp(startHeight, endHeight, sample.Fraction) - terrainHeight;
+            flightHeights[index] = Lerp(startHeight, endHeight, sample.Fraction);
         }
 
-        return clearances;
+        return flightHeights;
     }
 
     private static double FindNodeTerrainHeight(

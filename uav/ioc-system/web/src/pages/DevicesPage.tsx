@@ -129,9 +129,16 @@ export default function DevicesPage() {
       const clearance = assessment.minimumTerrainClearanceMeters === undefined
         ? "--"
         : `${assessment.minimumTerrainClearanceMeters.toFixed(1)} m`;
+      const buildingClearance = assessment.minimumObstacleClearanceMeters === undefined
+        ? "không có công trình OSM giao hành lang"
+        : `${assessment.minimumObstacleClearanceMeters.toFixed(1)} m`;
       if (!window.confirm(
         `Preflight ACCEPTED\nPin dự kiến khi hạ cánh: ${assessment.projectedLandingBatteryPercent.toFixed(1)}%\n` +
-        `Clearance nhỏ nhất: ${clearance}\n\nBắt đầu tuyến “${activeMissions[selectedVehicle.id]?.name}” với ${selectedVehicle.id}?`,
+        `Terrain clearance nhỏ nhất: ${clearance}\n` +
+        `Building clearance: ${buildingClearance}\n` +
+        `Công trình OSM trong vùng truy vấn: ${assessment.mappedObstacleCount}\n\n` +
+        "Lưu ý: OSM không bảo đảm cây, dây điện hoặc vật cản tạm thời.\n\n" +
+        `Bắt đầu tuyến “${activeMissions[selectedVehicle.id]?.name}” với ${selectedVehicle.id}?`,
       )) return;
 
       setPendingCommand("START_MISSION");

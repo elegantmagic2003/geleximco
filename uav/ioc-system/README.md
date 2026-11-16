@@ -82,14 +82,27 @@ Gateway hiện chưa có nguồn video thật. Mỗi UAV dùng stream path `uav/
 
 ## Chạy backend
 
-Preflight backend lấy trực tiếp Cesium World Terrain (asset `1`) và cần một Cesium ion token có quyền `assets:read`. Không commit token vào repository. Trong PowerShell:
+Preflight backend lấy trực tiếp Cesium World Terrain (asset `1`) và cần một Cesium ion token có quyền `assets:read`. Không commit token vào repository. Trong môi trường phát triển, lưu bằng .NET User Secrets:
 
 ```powershell
-$env:CesiumTerrain__AccessToken="<CESIUM_ION_TOKEN>"
+dotnet user-secrets set "CesiumTerrain:AccessToken" "<CESIUM_ION_TOKEN>" `
+  --project src/Ioc.Api/Ioc.Api.csproj
 dotnet run --project src/Ioc.Api
 ```
 
-Backend lấy mẫu cao độ ellipsoid dọc tuyến, mặc định mỗi `50 m`, rồi kiểm tra clearance tối thiểu `30 m`. Pin được dự tính từ thời gian bay còn lại do telemetry cung cấp, thời lượng mission, thời gian cất/hạ cánh và mức dự phòng `20%`. Các ngưỡng nằm trong section `Preflight` của `appsettings.json`.
+Frontend đọc project token từ `web/.env.local`:
+
+```dotenv
+VITE_CESIUM_ION_TOKEN=<CESIUM_ION_TOKEN>
+```
+
+Các file `.env.local` đã được Git ignore. Nếu không cấu hình token frontend,
+CesiumJS dùng evaluation token đi kèm thư viện; token này chỉ phù hợp demo và
+có quota, thời hạn do Cesium quy định.
+
+Backend lấy mẫu cao độ ellipsoid dọc tuyến, mặc định mỗi `50 m`, rồi kiểm tra clearance địa hình tối thiểu `30 m`. Kiểm tra công trình lấy footprint và độ cao từ OpenStreetMap qua Overpass; nếu Overpass lỗi thì fallback sang OSM Map API cho vùng tuyến bay nhỏ. Tuyến được lấy mẫu mỗi `5 m`, mở rộng hành lang ngang `5 m` và yêu cầu clearance trên công trình tối thiểu `15 m`. Kết quả OSM chỉ mang tính hỗ trợ vì không đảm bảo có đủ cây cối, dây điện, cần cẩu hoặc vật cản tạm thời.
+
+Pin được dự tính từ thời gian bay còn lại do telemetry cung cấp, thời lượng mission, thời gian cất/hạ cánh và mức dự phòng `20%`. Các ngưỡng nằm trong section `Preflight` của `appsettings.json`.
 
 Backend mặc định chạy tại `http://localhost:5080`.
 

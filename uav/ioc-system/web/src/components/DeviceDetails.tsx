@@ -85,7 +85,10 @@ export function VehicleDetail({
             <strong>PREFLIGHT {preflight.decision.toUpperCase()}</strong>
             <span>Landing battery {preflight.projectedLandingBatteryPercent.toFixed(1)}%</span>
             <span>Terrain clearance {preflight.minimumTerrainClearanceMeters?.toFixed(1) ?? "--"} m</span>
-            <span>{preflight.terrainSampleCount} terrain samples</span>
+            <span>Building clearance {preflight.minimumObstacleClearanceMeters?.toFixed(1) ?? "N/A"} m</span>
+            <span>{preflight.mappedObstacleCount} OSM buildings · {preflight.terrainSampleCount} terrain samples</span>
+            {preflight.checks.some((check) => check.status === "Warning") &&
+              <span>⚠ Obstacle coverage is advisory</span>}
           </div>
         )}
         {availableCommands.length > 0 ? (

@@ -17,6 +17,7 @@ public sealed class MissionPreflightServiceTests
         Assert.Equal(PreflightDecision.Accepted, result.Decision);
         Assert.True(result.ProjectedLandingBatteryPercent >= result.RequiredReserveBatteryPercent);
         Assert.True(result.MinimumTerrainClearanceMeters >= 30);
+        Assert.Contains(result.Checks, check => check.Code == "OBSTACLE_COVERAGE_LIMITED" && check.Status == PreflightCheckStatus.Warning);
         Assert.Contains(result.Checks, check => check.Code == "UA_PREFLIGHT" && check.Status == PreflightCheckStatus.Passed);
     }
 
@@ -54,13 +55,26 @@ public sealed class MissionPreflightServiceTests
         Assert.Contains(result.Checks, check => check.Code == "UA_PREFLIGHT" && check.Status == PreflightCheckStatus.Failed);
     }
 
+    [Fact]
+    public async Task Rejects_when_mapped_building_blocks_the_route()
+    {
+        var fixture = new PreflightFixture(obstacleHeightMeters: 100);
+
+        var result = await fixture.Service.AssessActiveMissionAsync(fixture.Vehicle.Id);
+
+        Assert.Equal(PreflightDecision.Rejected, result.Decision);
+        Assert.Equal(1, result.MappedObstacleCount);
+        Assert.Contains(result.Checks, check => check.Code == "BUILDING_CLEARANCE" && check.Status == PreflightCheckStatus.Failed);
+    }
+
     private sealed class PreflightFixture
     {
         public PreflightFixture(
             double batteryPercent = 90,
             int remainingFlightTimeSeconds = 1080,
             PreflightDecision uaDecision = PreflightDecision.Accepted,
-            Func<GeoCoordinate, int, int, double>? terrainHeight = null)
+            Func<GeoCoordinate, int, int, double>? terrainHeight = null,
+            double obstacleHeightMeters = 0)
         {
             var now = DateTimeOffset.UtcNow;
             Mission = new MissionDefinition(
@@ -123,10 +137,12 @@ public sealed class MissionPreflightServiceTests
 
             var gateway = new FakeGateway(Vehicle, telemetry, dock, dockTelemetry, uaDecision);
             var terrain = new FakeTerrainProvider(terrainHeight ?? ((_, _, _) => 0));
+            var obstacles = new FakeObstacleProvider(obstacleHeightMeters);
             Service = new MissionPreflightService(
                 new FakeMissionService(Mission),
                 gateway,
                 terrain,
+                obstacles,
                 Options.Create(new PreflightOptions()),
                 NullLogger<MissionPreflightService>.Instance);
         }
@@ -134,6 +150,26 @@ public sealed class MissionPreflightServiceTests
         public MissionDefinition Mission { get; }
         public VehicleSummary Vehicle { get; }
         public MissionPreflightService Service { get; }
+    }
+
+    private sealed class FakeObstacleProvider(double obstacleHeightMeters) : IObstacleDataProvider
+    {
+        public Task<ObstacleProfile> SampleBuildingsAsync(
+            IReadOnlyList<GeoCoordinate> positions,
+            double horizontalBufferMeters,
+            CancellationToken cancellationToken = default)
+        {
+            var hasObstacle = obstacleHeightMeters > 0;
+            return Task.FromResult(new ObstacleProfile(
+                "Fake OSM",
+                DateTimeOffset.UtcNow,
+                hasObstacle ? 1 : 0,
+                positions.Select(position => new ObstacleSurfaceSample(
+                    position.Latitude,
+                    position.Longitude,
+                    obstacleHeightMeters,
+                    hasObstacle ? ["way/1"] : [])).ToArray()));
+        }
     }
 
     private sealed class FakeTerrainProvider(Func<GeoCoordinate, int, int, double> height)
