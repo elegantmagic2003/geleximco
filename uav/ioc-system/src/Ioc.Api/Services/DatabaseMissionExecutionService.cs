@@ -108,7 +108,8 @@ public sealed class DatabaseMissionExecutionService(
 
             var now = DateTimeOffset.UtcNow;
             var isStarted = status is MissionExecutionStatus.Starting or
-                MissionExecutionStatus.Executing or MissionExecutionStatus.Returning or
+                MissionExecutionStatus.Executing or MissionExecutionStatus.Paused or
+                MissionExecutionStatus.Returning or
                 MissionExecutionStatus.Landing;
             entity.Status = status;
             if (currentWaypointSequence.HasValue) entity.CurrentWaypointSequence = currentWaypointSequence;

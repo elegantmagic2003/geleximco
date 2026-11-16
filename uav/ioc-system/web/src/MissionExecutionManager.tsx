@@ -8,6 +8,8 @@ const activeStatuses = new Set<MissionExecutionStatus>([
   "Ready",
   "Starting",
   "Executing",
+  "Paused",
+  "Aborting",
   "Returning",
   "Landing",
 ]);

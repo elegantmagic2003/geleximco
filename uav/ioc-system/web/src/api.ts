@@ -4,6 +4,7 @@ import type {
   DockTelemetry,
   MissionDefinition,
   MissionExecution,
+  MissionPreflightAssessment,
   MissionValidationResult,
   SaveMissionDefinitionRequest,
   StartMissionResult,
@@ -17,12 +18,39 @@ import type {
   VehicleTelemetry,
 } from "./types";
 
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    public readonly status: number,
+    public readonly details?: unknown,
+  ) {
+    super(message);
+  }
+}
+
 async function readJson<T>(response: Response): Promise<T> {
   if (!response.ok) {
     const body = await response.text();
-    throw new Error(body || `HTTP ${response.status}`);
+    let details: unknown;
+    try {
+      details = body ? JSON.parse(body) : undefined;
+    } catch {
+      details = undefined;
+    }
+    const message = details && typeof details === "object" && "error" in details
+      ? String((details as { error: unknown }).error)
+      : details && typeof details === "object" && "detail" in details
+        ? String((details as { detail: unknown }).detail)
+        : body || `HTTP ${response.status}`;
+    throw new ApiError(message, response.status, details);
   }
   return response.json() as Promise<T>;
+}
+
+export async function runMissionPreflight(vehicleId: string): Promise<MissionPreflightAssessment> {
+  return readJson(await fetch(`/api/vehicles/${encodeURIComponent(vehicleId)}/missions/preflight`, {
+    method: "POST",
+  }));
 }
 
 export async function getVehicles(): Promise<VehicleSummary[]> {

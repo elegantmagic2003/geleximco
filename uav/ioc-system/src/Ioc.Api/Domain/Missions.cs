@@ -20,6 +20,7 @@ public enum MissionExecutionStatus
     Ready,
     Starting,
     Executing,
+    Paused,
     Aborting,
     Returning,
     Landing,
@@ -95,4 +96,5 @@ public sealed record StartMissionRequest(string? IdempotencyKey);
 
 public sealed record StartMissionResult(
     MissionExecution Execution,
-    VehicleCommand Command);
+    VehicleCommand Command,
+    MissionPreflightAssessment? Preflight);

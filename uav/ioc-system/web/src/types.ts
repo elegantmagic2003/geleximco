@@ -182,6 +182,7 @@ export type MissionExecutionStatus =
   | "Ready"
   | "Starting"
   | "Executing"
+  | "Paused"
   | "Aborting"
   | "Returning"
   | "Landing"
@@ -248,6 +249,48 @@ export interface MissionExecution {
 export interface StartMissionResult {
   execution: MissionExecution;
   command: VehicleCommand;
+  preflight?: MissionPreflightAssessment;
+}
+
+export type PreflightDecision = "Accepted" | "Rejected";
+export type PreflightCheckSource = "Ioc" | "Ua";
+export type PreflightCheckStatus = "Passed" | "Warning" | "Failed";
+
+export interface PreflightCheck {
+  code: string;
+  name: string;
+  source: PreflightCheckSource;
+  status: PreflightCheckStatus;
+  message: string;
+  actualValue?: number;
+  requiredValue?: number;
+  unit?: string;
+}
+
+export interface UaPreflightResult {
+  decision: PreflightDecision;
+  checkedAt: string;
+  message?: string;
+}
+
+export interface MissionPreflightAssessment {
+  id: string;
+  vehicleId: string;
+  missionDefinitionId: string;
+  missionDefinitionVersion: number;
+  decision: PreflightDecision;
+  checkedAt: string;
+  expiresAt: string;
+  estimatedDistanceMeters: number;
+  estimatedFlightTimeSeconds: number;
+  currentBatteryPercent: number;
+  estimatedBatteryUsePercent: number;
+  projectedLandingBatteryPercent: number;
+  requiredReserveBatteryPercent: number;
+  minimumTerrainClearanceMeters?: number;
+  terrainSampleCount: number;
+  checks: PreflightCheck[];
+  uaResult: UaPreflightResult;
 }
 
 export type TrafficAlertType =

@@ -98,6 +98,7 @@ public sealed class InMemoryMissionExecutionService : IMissionExecutionService
             var now = DateTimeOffset.UtcNow;
             var isStarted = status is MissionExecutionStatus.Starting or
                 MissionExecutionStatus.Executing or
+                MissionExecutionStatus.Paused or
                 MissionExecutionStatus.Returning or
                 MissionExecutionStatus.Landing;
             var isCompleted = TerminalStatuses.Contains(status);

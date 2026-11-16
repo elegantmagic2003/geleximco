@@ -60,11 +60,12 @@ button { color: inherit; }
 }
 .brand h1 { margin: 0; font-size: 19px; letter-spacing: -.02em; }
 .app-navigation { align-self: stretch; display: flex; align-items: stretch; margin-left: 48px; }
-.app-navigation button { position: relative; min-width: 122px; padding: 0 18px; color: var(--muted); background: transparent; border: 0; cursor: pointer; font-size: 11px; font-weight: 650; }
-.app-navigation button::after { content: ""; position: absolute; left: 18px; right: 18px; bottom: -1px; height: 2px; background: transparent; }
-.app-navigation button:hover { color: var(--text); }
-.app-navigation button.active { color: var(--cyan); }
-.app-navigation button.active::after { background: var(--cyan); box-shadow: 0 0 12px rgba(66, 217, 203, .45); }
+.app-navigation a { position: relative; min-width: 122px; padding: 0 18px; display: grid; place-items: center; color: var(--muted); background: transparent; border: 0; cursor: pointer; text-decoration: none; font-size: 11px; font-weight: 650; }
+.app-navigation a::after { content: ""; position: absolute; left: 18px; right: 18px; bottom: -1px; height: 2px; background: transparent; }
+.app-navigation a:hover { color: var(--text); }
+.app-navigation a.active { color: var(--cyan); }
+.app-navigation a.active::after { background: var(--cyan); box-shadow: 0 0 12px rgba(66, 217, 203, .45); }
+.route-loading { min-height: 240px; margin-top: 18px; display: grid; place-items: center; color: var(--muted); font-size: 12px; }
 .system-status { display: flex; align-items: center; gap: 11px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
 .system-status small { display: block; margin-bottom: 2px; color: var(--muted); font-size: 8px; letter-spacing: .12em; }
 .system-status strong { display: block; font-size: 10px; font-weight: 600; }
@@ -209,6 +210,10 @@ button { color: inherit; }
 .active-route-control small { color: var(--muted); font-size: 8px; }
 .active-route-control button { min-width: 104px; height: 39px; color: #061017; background: var(--cyan); border: 0; cursor: pointer; font-size: 9px; font-weight: 750; }
 .active-route-control button:disabled { opacity: .32; cursor: not-allowed; }
+.preflight-summary { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: 8px 12px 0; padding: 9px 11px; border: 1px solid var(--line); background: rgba(6, 17, 24, .72); font: 650 9px ui-monospace, SFMono-Regular, Consolas, monospace; letter-spacing: .03em; }
+.preflight-summary strong { margin-right: auto; }
+.preflight-accepted strong { color: #71e697; }
+.preflight-rejected strong { color: #ff7770; }
 
 .compatibility-panel, .command-log { min-width: 0; }
 .section-heading { min-height: 65px; padding: 12px 15px; border-bottom: 1px solid var(--line); }

@@ -7,6 +7,7 @@ public sealed class InMemoryMissionStartService : IMissionStartService
 {
     private readonly IMissionService _missions;
     private readonly IMissionExecutionService _executions;
+    private readonly IMissionPreflightService _preflight;
     private readonly IUaGateway _gateway;
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _vehicleLocks =
         new(StringComparer.OrdinalIgnoreCase);
@@ -16,10 +17,12 @@ public sealed class InMemoryMissionStartService : IMissionStartService
     public InMemoryMissionStartService(
         IMissionService missions,
         IMissionExecutionService executions,
+        IMissionPreflightService preflight,
         IUaGateway gateway)
     {
         _missions = missions;
         _executions = executions;
+        _preflight = preflight;
         _gateway = gateway;
     }
 
@@ -76,11 +79,17 @@ public sealed class InMemoryMissionStartService : IMissionStartService
                     existingExecution = _executions.AttachCommand(existingExecution.Id, existingCommand.Id);
                 }
 
-                return new StartMissionResult(existingExecution, existingCommand);
+                return new StartMissionResult(existingExecution, existingCommand, null);
             }
 
             var mission = _missions.GetActiveMission(vehicleId)
                 ?? throw new ArgumentException($"Vehicle '{vehicleId}' has no active mission definition.");
+
+            var preflight = await _preflight.AssessAsync(mission, CancellationToken.None);
+            if (preflight.Decision != PreflightDecision.Accepted)
+            {
+                throw new PreflightRejectedException(preflight);
+            }
 
             execution = _executions.Create(mission);
             _executions.UpdateProgress(execution.Id, MissionExecutionStatus.Uploading);
@@ -97,7 +106,7 @@ public sealed class InMemoryMissionStartService : IMissionStartService
             }
 
             execution = _executions.AttachCommand(execution.Id, command.Id);
-            return new StartMissionResult(execution, command);
+            return new StartMissionResult(execution, command, preflight);
         }
         catch (Exception exception) when (execution is not null)
         {

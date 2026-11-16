@@ -68,7 +68,7 @@ internal static class SimulatorSeedData
             BatteryVoltage = null,
             BatteryCurrent = null,
             BatteryCellVoltages = null,
-            RemainingFlightTimeSeconds = null,
+            RemainingFlightTimeSeconds = online ? Math.Max(0, (int)(batteryPercent * 12)) : null,
             DistanceToHomeMeters = 0,
             EstimatedTimeToHomeSeconds = 0,
             RtkStatus = rtkStatus,

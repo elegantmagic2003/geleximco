@@ -16,6 +16,7 @@ Phần mềm thử nghiệm để quản lý đội UAV và Dock tại IOC. Dự
 - Thiết kế tuyến tuần tra trên bản đồ MapLibre bằng waypoint.
 - Cấu hình độ cao, tốc độ và thời gian giữ tại từng waypoint.
 - Lưu và chỉnh sửa mission draft có version, validation và ước lượng quãng đường/thời gian.
+- Chạy preflight trước khi tạo execution: IOC kiểm tra thiết bị, Dock, pin dự kiến và clearance địa hình; UA simulator trả `Accepted`. Chỉ khi cả hai phía chấp nhận mới gửi mission.
 
 Media gateway hiện mới cung cấp nền RTSP/WebRTC và trạng thái stream theo UAV. Phần video wall, AI tracking phương tiện và traffic analytics vẫn là các dịch vụ riêng chưa được triển khai.
 
@@ -25,7 +26,7 @@ Media gateway hiện mới cung cấp nền RTSP/WebRTC và trạng thái stream
 - Mỗi UAV có đúng một `HomeDockId`; mỗi Dock ghép cặp với đúng một UAV.
 - Mission bắt đầu tại Home Dock, đi qua danh sách waypoint và kết thúc bằng việc quay về chính Home Dock đó.
 - `RTH` luôn có nghĩa là quay về Home Dock của UAV.
-- Trong simulator, `RTH`, `LAND` hoặc `HOLD` sẽ hủy task mission hiện tại; execution chuyển `Aborting` rồi `Aborted` trước khi command mới tiếp quản UAV.
+- Trong simulator, `HOLD` chuyển execution sang `Paused` và dừng task bay tại vị trí hiện tại; `RESUME` tiếp tục chặng đang dở, kể cả khi UAV đang RTH. `RTH` hoặc `LAND` giữa mission sẽ chuyển execution qua `Aborting` rồi `Aborted` trước khi command mới tiếp quản UAV.
 - Sau khi hoàn thành waypoint cuối, hệ thống UA/autopilot dự kiến tự kích hoạt quá trình quay về. IOC chỉ theo dõi event và trạng thái thực tế do UA trả về.
 
 Simulator tính thời gian di chuyển từ khoảng cách Haversine, tốc độ waypoint và thay đổi độ cao. `Simulator:TimeScale` mặc định là `1`, nghĩa là thời gian mô phỏng chạy theo tỷ lệ `1:1` với thời gian thực. Một chặng dài vài kilomet vì thế có thể mất vài phút tùy tốc độ waypoint. Tốc độ thẳng đứng tạm lấy theo hồ sơ Q20N trong kịch bản demo: lên cao `8 m/s`, hạ độ cao `5 m/s`; cất cánh mặc định lên `80 m`. Tọa độ và độ cao được nội suy theo `PositionUpdateIntervalMilliseconds`; telemetry timer không tự làm trôi vị trí ngoài task bay.
@@ -62,7 +63,7 @@ Docker volume `ioc-database-data` giữ dữ liệu qua các lần restart conta
 
 Vì task bay của simulator không tồn tại sau khi process API restart, startup hiện đánh dấu execution chưa kết thúc thành `Failed/SIMULATOR_RESTARTED` và command dở dang thành `Unknown`. Snapshot đang ở trạng thái chuyển tiếp được chuẩn hóa khi khởi động: UAV còn trên không chuyển sang `Holding`, UAV dưới đất chuyển sang `Standby`; vị trí, độ cao và pin gần nhất vẫn được giữ lại. Khi tích hợp UA thật, cơ chế này phải được thay bằng bước đối soát trạng thái từ UA.
 
-Simulator dùng khóa riêng cho từng UAV trong toàn bộ thời gian thực thi một command. Request command tiếp theo của cùng UAV phải chờ command trước kết thúc rồi mới được kiểm tra và tiếp nhận; các UAV khác vẫn hoạt động song song. Mission dài hạn không giữ khóa suốt chuyến bay để IOC vẫn có thể gửi lệnh can thiệp.
+Simulator dùng khóa riêng cho từng UAV trong toàn bộ thời gian thực thi một command. Request command tiếp theo của cùng UAV phải chờ command trước kết thúc rồi mới được kiểm tra và tiếp nhận; các UAV khác vẫn hoạt động song song. Mission dài hạn không giữ khóa suốt chuyến bay để IOC vẫn có thể gửi lệnh can thiệp. `HOLD`/`RESUME` là interrupt command nên có đường khóa riêng, cho phép tạm dừng cả một RTH đang chạy mà không chờ RTH kết thúc.
 
 ## Chạy media gateway
 
@@ -81,11 +82,28 @@ Gateway hiện chưa có nguồn video thật. Mỗi UAV dùng stream path `uav/
 
 ## Chạy backend
 
+Preflight backend lấy trực tiếp Cesium World Terrain (asset `1`) và cần một Cesium ion token có quyền `assets:read`. Không commit token vào repository. Trong PowerShell:
+
 ```powershell
+$env:CesiumTerrain__AccessToken="<CESIUM_ION_TOKEN>"
 dotnet run --project src/Ioc.Api
 ```
 
+Backend lấy mẫu cao độ ellipsoid dọc tuyến, mặc định mỗi `50 m`, rồi kiểm tra clearance tối thiểu `30 m`. Pin được dự tính từ thời gian bay còn lại do telemetry cung cấp, thời lượng mission, thời gian cất/hạ cánh và mức dự phòng `20%`. Các ngưỡng nằm trong section `Preflight` của `appsettings.json`.
+
 Backend mặc định chạy tại `http://localhost:5080`.
+
+Trong môi trường Development có thể đưa toàn bộ UAV/Dock simulator về seed ban đầu mà không xóa lịch sử mission/command:
+
+```powershell
+Invoke-RestMethod -Method Post http://localhost:5080/api/dev/simulator/reset
+```
+
+Chạy test backend:
+
+```powershell
+dotnet test tests/Ioc.Api.Tests/Ioc.Api.Tests.csproj
+```
 
 ## Chạy frontend
 
@@ -97,6 +115,15 @@ npm run dev
 
 Frontend mặc định chạy tại `http://localhost:5173` và proxy `/api`, `/hubs` sang backend.
 
+Các màn hình có route độc lập:
+
+- `/devices`: inventory, telemetry và điều khiển UAV/Dock.
+- `/monitor`: theo dõi video và trạng thái UAV.
+- `/missions`: GIS, cảnh báo và thiết kế tuyến bay.
+- `/executions`: lần thực thi mission đang chạy và lịch sử.
+
+Realtime inventory được quản lý tại `OperationsProvider`; chuyển màn hình không tạo thêm kết nối SignalR. Mỗi màn hình được lazy-load thành bundle riêng.
+
 ## API hiện có
 
 - `GET /api/health`
@@ -106,6 +133,7 @@ Frontend mặc định chạy tại `http://localhost:5173` và proxy `/api`, `/
 - `GET /api/vehicles/{vehicleId}/video-session`
 - `GET /api/vehicles/{vehicleId}/commands/available`
 - `POST /api/vehicles/{vehicleId}/commands`
+- `POST /api/vehicles/{vehicleId}/missions/preflight`
 - `GET /api/docks`
 - `GET /api/docks/{dockId}`
 - `GET /api/docks/{dockId}/telemetry`

@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using Ioc.Api.Domain;
 using Ioc.Api.Hubs;
+using Ioc.Api.Persistence;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.Options;
 
@@ -10,14 +11,73 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
 {
     private const double ClimbSpeedMetersPerSecond = 8;
     private const double DescentSpeedMetersPerSecond = 5;
-    private const double TakeoffAltitudeMeters = 80;
 
-    private sealed class MissionRunContext(Guid executionId)
+    private class FlightOperationContext(Guid? executionId)
     {
-        public Guid ExecutionId { get; } = executionId;
+        private readonly object _pauseSync = new();
+        private TaskCompletionSource _resumeSignal = CompletedSignal();
+
+        public Guid? ExecutionId { get; } = executionId;
         public CancellationTokenSource Cancellation { get; } = new();
         public TaskCompletionSource Completion { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool IsPaused { get; private set; }
+        public VehicleFlightState ResumeFlightState { get; private set; } = VehicleFlightState.Mission;
+        public MissionExecutionStatus ResumeExecutionStatus { get; private set; } = MissionExecutionStatus.Executing;
+
+        public void SetPhase(VehicleFlightState flightState, MissionExecutionStatus executionStatus)
+        {
+            lock (_pauseSync)
+            {
+                if (IsPaused) return;
+                ResumeFlightState = flightState;
+                ResumeExecutionStatus = executionStatus;
+            }
+        }
+
+        public bool Pause()
+        {
+            lock (_pauseSync)
+            {
+                if (IsPaused || Completion.Task.IsCompleted) return false;
+                IsPaused = true;
+                _resumeSignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                return true;
+            }
+        }
+
+        public bool Resume()
+        {
+            TaskCompletionSource signal;
+            lock (_pauseSync)
+            {
+                if (!IsPaused || Completion.Task.IsCompleted) return false;
+                IsPaused = false;
+                signal = _resumeSignal;
+            }
+
+            signal.TrySetResult();
+            return true;
+        }
+
+        public async Task WaitWhilePausedAsync(CancellationToken cancellationToken)
+        {
+            Task signal;
+            lock (_pauseSync) signal = _resumeSignal.Task;
+            await signal.WaitAsync(cancellationToken);
+        }
+
+        private static TaskCompletionSource CompletedSignal()
+        {
+            var signal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            signal.SetResult();
+            return signal;
+        }
+    }
+
+    private sealed class MissionRunContext(Guid executionId) : FlightOperationContext(executionId)
+    {
+        public new Guid ExecutionId { get; } = executionId;
         public string AbortReason { get; set; } = "Mission execution was interrupted by an operator command.";
     }
 
@@ -25,7 +85,9 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
     private readonly IMissionExecutionService _missionExecutions;
     private readonly IVehicleCommandStore _commandStore;
     private readonly ISimulatorStateStore _stateStore;
+    private readonly ITerrainElevationProvider _terrain;
     private readonly SimulatorOptions _options;
+    private readonly PreflightOptions _preflightOptions;
     private readonly ConcurrentDictionary<string, VehicleTelemetry> _vehicleTelemetry =
         new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, DockTelemetry> _dockTelemetry =
@@ -34,6 +96,11 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
         new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, MissionRunContext> _missionRuns =
         new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, FlightOperationContext> _flightOperations =
+        new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> _interruptLocks =
+        new(StringComparer.OrdinalIgnoreCase);
+    private readonly SemaphoreSlim _resetLock = new(1, 1);
 
     private readonly IReadOnlyDictionary<string, (double Latitude, double Longitude)> _dockPositions;
     private readonly IReadOnlyDictionary<string, SimulatorVehicleRegistration> _vehicles;
@@ -44,13 +111,17 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
         IMissionExecutionService missionExecutions,
         IVehicleCommandStore commandStore,
         ISimulatorStateStore stateStore,
-        IOptions<SimulatorOptions> options)
+        ITerrainElevationProvider terrain,
+        IOptions<SimulatorOptions> options,
+        IOptions<PreflightOptions> preflightOptions)
     {
         _hub = hub;
         _missionExecutions = missionExecutions;
         _commandStore = commandStore;
         _stateStore = stateStore;
+        _terrain = terrain;
         _options = options.Value;
+        _preflightOptions = preflightOptions.Value;
         _vehicles = stateStore.GetVehicles().ToDictionary(item => item.Id, StringComparer.OrdinalIgnoreCase);
         _docks = stateStore.GetDocks().ToDictionary(item => item.Id, StringComparer.OrdinalIgnoreCase);
         _dockPositions = _docks.Values.ToDictionary(
@@ -74,7 +145,11 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
                 HorizontalAccuracyMeters = telemetry.HorizontalAccuracyMeters ??
                     (telemetry.RtkStatus == "FIXED" ? 0.05 : 2.5),
                 VerticalAccuracyMeters = telemetry.VerticalAccuracyMeters ??
-                    (telemetry.RtkStatus == "FIXED" ? 0.08 : 4)
+                    (telemetry.RtkStatus == "FIXED" ? 0.08 : 4),
+                RemainingFlightTimeSeconds = telemetry.RemainingFlightTimeSeconds ??
+                    (_vehicles.TryGetValue(telemetry.VehicleId, out var vehicle) && vehicle.Online
+                        ? Math.Max(0, (int)(telemetry.BatteryPercent * 12))
+                        : null)
             };
         }
 
@@ -165,6 +240,52 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
     public DockTelemetry? GetDockTelemetry(string dockId) =>
         _dockTelemetry.GetValueOrDefault(dockId);
 
+    public async Task ResetAsync(CancellationToken cancellationToken = default)
+    {
+        await _resetLock.WaitAsync(cancellationToken);
+        try
+        {
+            var operations = _flightOperations.Values.Distinct().ToArray();
+            foreach (var mission in _missionRuns.Values)
+                mission.AbortReason = "Mission execution was aborted by a simulator reset.";
+            foreach (var operation in operations)
+            {
+                operation.Cancellation.Cancel();
+                operation.Resume();
+            }
+            await Task.WhenAll(operations.Select(operation => operation.Completion.Task))
+                .WaitAsync(cancellationToken);
+
+            var now = DateTimeOffset.UtcNow;
+            foreach (var telemetry in SimulatorSeedData.Vehicles(now))
+            {
+                var homeHeight = _docks.TryGetValue(telemetry.HomeDockId, out var dock)
+                    ? dock.EllipsoidHeightMeters
+                    : 0;
+                var reset = telemetry with
+                {
+                    EllipsoidHeightMeters = homeHeight,
+                    TerrainElevationMeters = homeHeight,
+                    TerrainClearanceMeters = 0
+                };
+                _vehicleTelemetry[reset.VehicleId] = reset;
+                _stateStore.SaveVehicleTelemetry(reset);
+                await _hub.Clients.All.SendAsync("telemetryUpdated", reset, cancellationToken);
+            }
+
+            foreach (var telemetry in SimulatorSeedData.Docks(now))
+            {
+                _dockTelemetry[telemetry.DockId] = telemetry;
+                _stateStore.SaveDockTelemetry(telemetry);
+                await _hub.Clients.All.SendAsync("dockTelemetryUpdated", telemetry, cancellationToken);
+            }
+        }
+        finally
+        {
+            _resetLock.Release();
+        }
+    }
+
     public IReadOnlyCollection<AvailableCommand> GetAvailableCommands(string vehicleId)
     {
         var vehicle = GetVehicle(vehicleId)
@@ -175,6 +296,7 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
             return [];
         }
 
+        _flightOperations.TryGetValue(vehicleId, out var operation);
         return vehicle.FlightState switch
         {
             VehicleFlightState.Docked =>
@@ -188,11 +310,19 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
             VehicleFlightState.TakingOff =>
                 [new("LAND", "Hạ cánh", true)],
             VehicleFlightState.Mission =>
-                [new("HOLD", "Giữ vị trí", false), new("RTH", "Về Dock", true), new("LAND", "Hạ cánh", true)],
+                operation is null
+                    ? [new("RTH", "Về Dock", true), new("LAND", "Hạ cánh", true)]
+                    : [new("HOLD", "Giữ vị trí", false), new("RTH", "Về Dock", true), new("LAND", "Hạ cánh", true)],
             VehicleFlightState.Holding =>
-                [new("RTH", "Về Dock", true), new("LAND", "Hạ cánh", true)],
+                operation?.IsPaused == true
+                    ? operation.ExecutionId is null
+                        ? [new("RESUME", "Tiếp tục RTH", false)]
+                        : [new("RESUME", "Tiếp tục", false), new("RTH", "Về Dock", true), new("LAND", "Hạ cánh", true)]
+                    : [new("RTH", "Về Dock", true), new("LAND", "Hạ cánh", true)],
             VehicleFlightState.Returning =>
-                [new("HOLD", "Giữ vị trí", false), new("LAND", "Hạ cánh", true)],
+                operation is null
+                    ? [new("LAND", "Hạ cánh", true)]
+                    : [new("HOLD", "Giữ vị trí", false), new("LAND", "Hạ cánh", true)],
             _ => []
         };
     }
@@ -205,6 +335,17 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
         string type,
         string idempotencyKey) =>
         _commandStore.GetByIdempotency(vehicleId, type.Trim().ToUpperInvariant(), idempotencyKey.Trim());
+
+    public Task<UaPreflightResult> CheckPreflightAsync(
+        MissionDefinition mission,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(new UaPreflightResult(
+            PreflightDecision.Accepted,
+            DateTimeOffset.UtcNow,
+            "UA simulator accepted the preflight request."));
+    }
 
     public async Task<VehicleCommand> SendCommandAsync(
         string vehicleId,
@@ -220,6 +361,12 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
         if (existingBeforeLock is not null)
         {
             return existingBeforeLock;
+        }
+
+        if (normalizedType is "HOLD" or "RESUME")
+        {
+            return await SendInterruptCommandAsync(
+                vehicleId, normalizedType, key, cancellationToken);
         }
 
         var commandLock = _commandLocks.GetOrAdd(vehicleId, _ => new SemaphoreSlim(1, 1));
@@ -266,7 +413,7 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
             command = _commandStore.Create(command);
             await PublishCommandAsync(command, CancellationToken.None);
 
-            if (normalizedType is "RTH" or "LAND" or "HOLD")
+            if (normalizedType is "RTH" or "LAND")
             {
                 await AbortActiveMissionAsync(
                     vehicleId,
@@ -283,6 +430,87 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
             {
                 commandLock.Release();
             }
+        }
+    }
+
+    private async Task<VehicleCommand> SendInterruptCommandAsync(
+        string vehicleId,
+        string commandType,
+        string idempotencyKey,
+        CancellationToken cancellationToken)
+    {
+        var interruptLock = _interruptLocks.GetOrAdd(vehicleId, _ => new SemaphoreSlim(1, 1));
+        await interruptLock.WaitAsync(cancellationToken);
+        try
+        {
+            var existing = _commandStore.GetByIdempotency(vehicleId, commandType, idempotencyKey);
+            if (existing is not null) return existing;
+            if (!GetAvailableCommands(vehicleId).Any(command => command.Type == commandType))
+            {
+                var state = GetTelemetry(vehicleId)?.FlightState.ToString() ?? "Unknown";
+                throw new ArgumentException(
+                    $"Command '{commandType}' is not allowed while {vehicleId} is in state '{state}'.");
+            }
+
+            if (!_flightOperations.TryGetValue(vehicleId, out var operation))
+                throw new InvalidOperationException($"Vehicle '{vehicleId}' has no pausable flight operation.");
+
+            var now = DateTimeOffset.UtcNow;
+            var command = _commandStore.Create(new VehicleCommand(
+                Guid.NewGuid(),
+                vehicleId,
+                commandType,
+                idempotencyKey,
+                CommandStatus.Accepted,
+                operation.ExecutionId,
+                "IOC simulator accepted the interrupt command.",
+                now,
+                now));
+            await PublishCommandAsync(command, CancellationToken.None);
+
+            if (commandType == "HOLD")
+            {
+                if (!operation.Pause())
+                    throw new InvalidOperationException($"Vehicle '{vehicleId}' is already paused.");
+                if (operation.ExecutionId is Guid executionId)
+                {
+                    _missionExecutions.UpdateProgress(executionId, MissionExecutionStatus.Paused);
+                }
+                UpdateVehicle(vehicleId, telemetry => telemetry with
+                {
+                    FlightState = VehicleFlightState.Holding,
+                    GroundSpeedMetersPerSecond = 0,
+                    VerticalSpeedMetersPerSecond = 0
+                });
+            }
+            else
+            {
+                if (!operation.Resume())
+                    throw new InvalidOperationException($"Vehicle '{vehicleId}' is not paused.");
+                if (operation.ExecutionId is Guid executionId)
+                {
+                    _missionExecutions.UpdateProgress(executionId, operation.ResumeExecutionStatus);
+                }
+                UpdateVehicle(vehicleId, telemetry => telemetry with
+                {
+                    FlightState = operation.ResumeFlightState,
+                    GroundSpeedMetersPerSecond = 0,
+                    VerticalSpeedMetersPerSecond = 0
+                });
+            }
+
+            command = UpdateCommand(
+                command,
+                CommandStatus.Completed,
+                commandType == "HOLD"
+                    ? "UA simulator paused the active flight operation."
+                    : "UA simulator resumed the active flight operation.");
+            await PublishCommandAsync(command, CancellationToken.None);
+            return command;
+        }
+        finally
+        {
+            interruptLock.Release();
         }
     }
 
@@ -343,6 +571,14 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
                 throw new InvalidOperationException(
                     $"Vehicle '{vehicle.Id}' already has a mission task running.");
             }
+            if (!_flightOperations.TryAdd(vehicle.Id, context))
+            {
+                _missionRuns.TryRemove(vehicle.Id, out _);
+                context.Cancellation.Dispose();
+                context = null;
+                throw new InvalidOperationException(
+                    $"Vehicle '{vehicle.Id}' already has a flight operation running.");
+            }
 
             var now = DateTimeOffset.UtcNow;
             var command = new VehicleCommand(
@@ -376,6 +612,7 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
                 ReferenceEquals(current, context))
             {
                 _missionRuns.TryRemove(mission.VehicleId, out _);
+                _flightOperations.TryRemove(mission.VehicleId, out _);
                 context.Completion.TrySetResult();
                 context.Cancellation.Dispose();
             }
@@ -457,15 +694,8 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
                 case "TAKEOFF":
                     await SimulateTakeoffAsync(command.VehicleId, cancellationToken);
                     break;
-                case "HOLD":
-                    UpdateVehicle(command.VehicleId, telemetry => telemetry with
-                    {
-                        FlightState = VehicleFlightState.Holding,
-                        GroundSpeedMetersPerSecond = 0
-                    });
-                    break;
                 case "RTH":
-                    await SimulateReturnHomeAsync(command.VehicleId, cancellationToken);
+                    await ExecuteManualReturnHomeAsync(command.VehicleId, cancellationToken);
                     break;
                 case "LAND":
                     await SimulateLandingAsync(command.VehicleId, cancellationToken);
@@ -480,6 +710,31 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
         {
             command = UpdateCommand(command, CommandStatus.Failed, exception.Message);
             await PublishCommandAsync(command, CancellationToken.None);
+        }
+    }
+
+    private async Task ExecuteManualReturnHomeAsync(
+        string vehicleId,
+        CancellationToken cancellationToken)
+    {
+        var operation = new FlightOperationContext(null);
+        operation.SetPhase(VehicleFlightState.Returning, MissionExecutionStatus.Returning);
+        if (!_flightOperations.TryAdd(vehicleId, operation))
+            throw new InvalidOperationException($"Vehicle '{vehicleId}' already has a flight operation running.");
+
+        try
+        {
+            await SimulateReturnHomeAsync(vehicleId, operation.Cancellation.Token, operation: operation);
+        }
+        finally
+        {
+            if (_flightOperations.TryGetValue(vehicleId, out var current) &&
+                ReferenceEquals(current, operation))
+            {
+                _flightOperations.TryRemove(vehicleId, out _);
+            }
+            operation.Completion.TrySetResult();
+            operation.Cancellation.Dispose();
         }
     }
 
@@ -504,7 +759,7 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
     {
         try
         {
-            await ExecuteMissionAsync(command, mission, context.Cancellation.Token);
+            await ExecuteMissionAsync(command, mission, context, context.Cancellation.Token);
         }
         finally
         {
@@ -512,6 +767,11 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
                 ReferenceEquals(current, context))
             {
                 _missionRuns.TryRemove(command.VehicleId, out _);
+            }
+            if (_flightOperations.TryGetValue(command.VehicleId, out var operation) &&
+                ReferenceEquals(operation, context))
+            {
+                _flightOperations.TryRemove(command.VehicleId, out _);
             }
 
             context.Completion.TrySetResult();
@@ -541,12 +801,14 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
             context.ExecutionId,
             MissionExecutionStatus.Aborting);
         context.Cancellation.Cancel();
+        context.Resume();
         await context.Completion.Task;
     }
 
     private async Task ExecuteMissionAsync(
         VehicleCommand command,
         MissionDefinition mission,
+        MissionRunContext context,
         CancellationToken cancellationToken)
     {
         var executionId = command.MissionExecutionId
@@ -564,9 +826,10 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
             await Task.Delay(500, cancellationToken);
             command = UpdateCommand(command, CommandStatus.Executing, "Simulator is flying the active patrol route.");
             await PublishCommandAsync(command, cancellationToken);
-            await SimulateTakeoffAsync(command.VehicleId, cancellationToken);
+            await SimulateTakeoffAsync(command.VehicleId, cancellationToken, context);
 
             var orderedWaypoints = mission.Waypoints.OrderBy(waypoint => waypoint.Sequence).ToArray();
+            context.SetPhase(VehicleFlightState.Mission, MissionExecutionStatus.Executing);
             foreach (var waypoint in orderedWaypoints)
             {
                 var progress = orderedWaypoints.Length == 0
@@ -582,13 +845,21 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
                     CurrentWaypointSequence = waypoint.Sequence,
                     MissionProgressPercent = progress
                 });
+                var targetAltitude = await ResolveTelemetryAltitudeAsync(
+                    command.VehicleId,
+                    waypoint.Latitude,
+                    waypoint.Longitude,
+                    waypoint.AltitudeMeters,
+                    waypoint.AltitudeReference,
+                    cancellationToken);
                 await FlyToAsync(
                     command.VehicleId,
                     waypoint.Latitude,
                     waypoint.Longitude,
-                    ResolveTelemetryAltitude(command.VehicleId, waypoint.AltitudeMeters, waypoint.AltitudeReference),
+                    targetAltitude,
                     waypoint.SpeedMetersPerSecond,
-                    cancellationToken);
+                    cancellationToken,
+                    context);
                 if (waypoint.HoldSeconds > 0)
                 {
                     UpdateVehicle(command.VehicleId, telemetry => telemetry with
@@ -598,7 +869,8 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
                     });
                     await DelaySimulatedAsync(
                         TimeSpan.FromSeconds(waypoint.HoldSeconds),
-                        cancellationToken);
+                        cancellationToken,
+                        context);
                     UpdateVehicle(command.VehicleId, telemetry => telemetry with
                     {
                         FlightState = VehicleFlightState.Mission,
@@ -623,11 +895,12 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
                 executionId,
                 MissionExecutionStatus.Returning,
                 progressPercent: 85);
+            context.SetPhase(VehicleFlightState.Returning, MissionExecutionStatus.Returning);
             UpdateVehicle(command.VehicleId, telemetry => telemetry with
             {
                 MissionProgressPercent = 85
             });
-            await SimulateReturnHomeAsync(command.VehicleId, cancellationToken, executionId);
+            await SimulateReturnHomeAsync(command.VehicleId, cancellationToken, executionId, context);
             cancellationToken.ThrowIfCancellationRequested();
 
             _missionExecutions.UpdateProgress(
@@ -645,8 +918,8 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            var reason = _missionRuns.TryGetValue(command.VehicleId, out var context)
-                ? context.AbortReason
+            var reason = _missionRuns.TryGetValue(command.VehicleId, out var activeContext)
+                ? activeContext.AbortReason
                 : "Mission execution was aborted.";
             _missionExecutions.UpdateProgress(
                 executionId,
@@ -680,7 +953,8 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
         double targetLongitude,
         double targetAltitude,
         double speed,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        FlightOperationContext? operation = null)
     {
         var start = GetTelemetry(vehicleId)
             ?? throw new KeyNotFoundException($"Telemetry for '{vehicleId}' was not found.");
@@ -711,6 +985,7 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
         for (var step = 1; step <= steps; step++)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (operation is not null) await operation.WaitWhilePausedAsync(cancellationToken);
             var progress = step / (double)steps;
             UpdateVehicle(vehicleId, telemetry => telemetry with
             {
@@ -732,7 +1007,10 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
         UpdateVehicle(vehicleId, telemetry => telemetry with { VerticalSpeedMetersPerSecond = 0 });
     }
 
-    private async Task SimulateTakeoffAsync(string vehicleId, CancellationToken cancellationToken)
+    private async Task SimulateTakeoffAsync(
+        string vehicleId,
+        CancellationToken cancellationToken,
+        FlightOperationContext? operation = null)
     {
         UpdateVehicle(vehicleId, telemetry => telemetry with
         {
@@ -746,7 +1024,7 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
             ChargingState = DockChargingState.Idle,
             VehiclePositionState = DockVehiclePositionState.Aligned
         });
-        await DelaySimulatedAsync(TimeSpan.FromSeconds(5), cancellationToken);
+        await DelaySimulatedAsync(TimeSpan.FromSeconds(5), cancellationToken, operation);
 
         UpdateVehicle(vehicleId, telemetry => telemetry with
         {
@@ -756,15 +1034,16 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
         });
         await ChangeAltitudeAsync(
             vehicleId,
-            TakeoffAltitudeMeters,
+            _preflightOptions.TakeoffAltitudeMeters,
             ClimbSpeedMetersPerSecond,
             VehicleFlightState.TakingOff,
-            cancellationToken);
+            cancellationToken,
+            operation);
 
         UpdateVehicle(vehicleId, telemetry => telemetry with
         {
             FlightState = VehicleFlightState.Mission,
-            AltitudeMeters = TakeoffAltitudeMeters,
+            AltitudeMeters = _preflightOptions.TakeoffAltitudeMeters,
             VerticalSpeedMetersPerSecond = 0,
             GroundSpeedMetersPerSecond = 0
         });
@@ -777,7 +1056,10 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
         });
     }
 
-    private async Task SimulateLandingAsync(string vehicleId, CancellationToken cancellationToken)
+    private async Task SimulateLandingAsync(
+        string vehicleId,
+        CancellationToken cancellationToken,
+        FlightOperationContext? operation = null)
     {
         UpdateVehicle(vehicleId, telemetry => telemetry with
         {
@@ -789,7 +1071,8 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
             0,
             DescentSpeedMetersPerSecond,
             VehicleFlightState.Landing,
-            cancellationToken);
+            cancellationToken,
+            operation);
 
         UpdateVehicle(vehicleId, telemetry => telemetry with
         {
@@ -813,19 +1096,21 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
     private async Task SimulateReturnHomeAsync(
         string vehicleId,
         CancellationToken cancellationToken,
-        Guid? missionExecutionId = null)
+        Guid? missionExecutionId = null,
+        FlightOperationContext? operation = null)
     {
         var telemetry = GetTelemetry(vehicleId)
             ?? throw new KeyNotFoundException($"Telemetry for '{vehicleId}' was not found.");
         var homeDock = GetDock(telemetry.HomeDockId)
             ?? throw new KeyNotFoundException($"Home Dock '{telemetry.HomeDockId}' was not found.");
-        var returnAltitude = Math.Max(telemetry.AltitudeMeters, 60);
+        var returnAltitude = Math.Max(
+            telemetry.AltitudeMeters,
+            _preflightOptions.ReturnToHomeAltitudeMeters);
 
         UpdateVehicle(vehicleId, current => current with
         {
             FlightState = VehicleFlightState.Returning,
-            GroundSpeedMetersPerSecond = 12.5,
-            AltitudeMeters = returnAltitude
+            GroundSpeedMetersPerSecond = 0
         });
         UpdateHomeDock(vehicleId, dock => dock with
         {
@@ -835,13 +1120,25 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
             VehiclePositionState = DockVehiclePositionState.Landing
         });
 
+        if (telemetry.AltitudeMeters < returnAltitude)
+        {
+            await ChangeAltitudeAsync(
+                vehicleId,
+                returnAltitude,
+                ClimbSpeedMetersPerSecond,
+                VehicleFlightState.Returning,
+                cancellationToken,
+                operation);
+        }
+
         await FlyToAsync(
             vehicleId,
             homeDock.Latitude,
             homeDock.Longitude,
             returnAltitude,
-            12.5,
-            cancellationToken);
+            _preflightOptions.ReturnToHomeSpeedMetersPerSecond,
+            cancellationToken,
+            operation);
         if (missionExecutionId is not null)
         {
             _missionExecutions.UpdateProgress(
@@ -853,7 +1150,7 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
                 MissionProgressPercent = 95
             });
         }
-        await SimulateLandingAsync(vehicleId, cancellationToken);
+        await SimulateLandingAsync(vehicleId, cancellationToken, operation);
     }
 
     private async Task ChangeAltitudeAsync(
@@ -861,7 +1158,8 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
         double targetAltitudeMeters,
         double verticalSpeedMetersPerSecond,
         VehicleFlightState flightState,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        FlightOperationContext? operation = null)
     {
         var start = GetTelemetry(vehicleId)
             ?? throw new KeyNotFoundException($"Telemetry for '{vehicleId}' was not found.");
@@ -878,6 +1176,7 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
         for (var step = 1; step <= steps; step++)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (operation is not null) await operation.WaitWhilePausedAsync(cancellationToken);
             var progress = step / (double)steps;
             UpdateVehicle(vehicleId, telemetry => telemetry with
             {
@@ -893,32 +1192,60 @@ public sealed class SimulatedUaGateway : BackgroundService, IUaGateway
         }
     }
 
-    private double ResolveTelemetryAltitude(
+    private async Task<double> ResolveTelemetryAltitudeAsync(
         string vehicleId,
+        double latitude,
+        double longitude,
         double altitudeMeters,
-        AltitudeReference altitudeReference)
+        AltitudeReference altitudeReference,
+        CancellationToken cancellationToken)
     {
         var telemetry = GetTelemetry(vehicleId)
             ?? throw new KeyNotFoundException($"Telemetry for '{vehicleId}' was not found.");
         var homeEllipsoidHeight = _docks.TryGetValue(telemetry.HomeDockId, out var dock)
             ? dock.EllipsoidHeightMeters
             : 0;
+        if (altitudeReference == AltitudeReference.RelativeToTerrain)
+        {
+            var homeDock = GetDock(telemetry.HomeDockId)
+                ?? throw new KeyNotFoundException($"Home Dock '{telemetry.HomeDockId}' was not found.");
+            var samples = await _terrain.SampleAsync(
+                [
+                    new GeoCoordinate(homeDock.Latitude, homeDock.Longitude),
+                    new GeoCoordinate(latitude, longitude)
+                ],
+                cancellationToken);
+            return Math.Max(0,
+                samples[1].EllipsoidHeightMeters + altitudeMeters -
+                samples[0].EllipsoidHeightMeters);
+        }
+
         return altitudeReference switch
         {
-            AltitudeReference.RelativeToHome or AltitudeReference.RelativeToTerrain => altitudeMeters,
+            AltitudeReference.RelativeToHome => altitudeMeters,
             AltitudeReference.MeanSeaLevel or AltitudeReference.Wgs84Ellipsoid =>
                 Math.Max(0, altitudeMeters - homeEllipsoidHeight),
             _ => altitudeMeters
         };
     }
 
-    private Task DelaySimulatedAsync(TimeSpan realDuration, CancellationToken cancellationToken)
+    private async Task DelaySimulatedAsync(
+        TimeSpan realDuration,
+        CancellationToken cancellationToken,
+        FlightOperationContext? operation = null)
     {
         var scaledDuration = TimeSpan.FromTicks(
             (long)(realDuration.Ticks / Math.Max(_options.TimeScale, 1)));
-        return scaledDuration > TimeSpan.Zero
-            ? Task.Delay(scaledDuration, cancellationToken)
-            : Task.CompletedTask;
+        var remaining = scaledDuration;
+        var slice = TimeSpan.FromMilliseconds(Math.Max(_options.PositionUpdateIntervalMilliseconds, 50));
+        while (remaining > TimeSpan.Zero)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (operation is not null) await operation.WaitWhilePausedAsync(cancellationToken);
+            var delay = remaining < slice ? remaining : slice;
+            await Task.Delay(delay, cancellationToken);
+            remaining -= delay;
+        }
     }
 
     private static double HaversineMeters(

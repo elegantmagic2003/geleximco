@@ -13,6 +13,9 @@ public interface IUaGateway
     IReadOnlyCollection<AvailableCommand> GetAvailableCommands(string vehicleId);
     IReadOnlyCollection<VehicleCommand> GetCommands(string? vehicleId = null);
     VehicleCommand? GetCommandByIdempotency(string vehicleId, string type, string idempotencyKey);
+    Task<UaPreflightResult> CheckPreflightAsync(
+        MissionDefinition mission,
+        CancellationToken cancellationToken);
     Task<VehicleCommand> SendCommandAsync(
         string vehicleId,
         string commandType,
