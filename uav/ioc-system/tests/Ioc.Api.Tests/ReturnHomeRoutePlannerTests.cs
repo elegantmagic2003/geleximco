@@ -12,7 +12,7 @@ public sealed class ReturnHomeRoutePlannerTests
     internal static VehicleTelemetry Telemetry => new()
     {
         VehicleId = "UAV", Timestamp = DateTimeOffset.UtcNow, FlightState = VehicleFlightState.Holding,
-        Armed = true, InAir = true, Latitude = 0, Longitude = 0, AltitudeMeters = 80,
+        Armed = true, InAir = true, Latitude = 0, Longitude = 0, AltitudeMeters = 180,
         GroundSpeedMetersPerSecond = 0, HeadingDegrees = 0, BatteryPercent = 90,
         RtkStatus = "FIXED", SatelliteCount = 18, LinkQualityPercent = 95, HomeDockId = "HOME",
         ControlLinkState = ConnectivityState.Connected, DataLinkState = ConnectivityState.Connected,
@@ -25,7 +25,7 @@ public sealed class ReturnHomeRoutePlannerTests
     {
         var plan = await Planner().PlanAsync(Telemetry, Home, default);
         Assert.False(plan.IsDetour);
-        Assert.Equal(new ReturnHomeLeg(Home.Latitude, Home.Longitude, 80), Assert.Single(plan.Legs));
+        Assert.Equal(new ReturnHomeLeg(Home.Latitude, Home.Longitude, 180), Assert.Single(plan.Legs));
     }
 
     [Fact]
@@ -33,14 +33,14 @@ public sealed class ReturnHomeRoutePlannerTests
     {
         var plan = await Planner(building: p => AtMiddle(p) ? 120 : 0).PlanAsync(Telemetry, Home, default);
         Assert.False(plan.IsDetour);
-        Assert.Equal(135, plan.Legs[0].AltitudeMeters);
+        Assert.Equal(235, plan.Legs[0].AltitudeMeters);
     }
 
     [Fact]
     public async Task Terrain_ridge_also_raises_the_return_corridor()
     {
         var plan = await Planner(ground: p => AtMiddle(p) ? 220 : 100).PlanAsync(Telemetry, Home, default);
-        Assert.Equal(150, plan.Legs[0].AltitudeMeters);
+        Assert.Equal(250, plan.Legs[0].AltitudeMeters);
     }
 
     [Fact]
@@ -50,7 +50,7 @@ public sealed class ReturnHomeRoutePlannerTests
             .PlanAsync(Telemetry, Home, default);
         Assert.True(plan.IsDetour);
         Assert.Equal(3, plan.Legs.Count);
-        Assert.All(plan.Legs, leg => Assert.Equal(80, leg.AltitudeMeters));
+        Assert.All(plan.Legs, leg => Assert.Equal(180, leg.AltitudeMeters));
         Assert.True(Math.Abs(plan.Legs[0].Latitude) > 0.0001);
         Assert.Equal(Home.Latitude, plan.Legs[^1].Latitude);
         Assert.Equal(Home.Longitude, plan.Legs[^1].Longitude);

@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import {
   Map as MapLibreMap,
   Marker,
@@ -10,15 +11,15 @@ import {
 import type { Feature, LineString } from "geojson";
 import "maplibre-gl/dist/maplibre-gl.css";
 import ExecutionRouteEditor from "./ExecutionRouteEditor";
-import { getActiveMissionExecution } from "./api";
+import { getActiveMissionExecution, getMissionExecution, runMissionPreflight, startMission } from "./api";
 import mapLibreWorkerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
-import { createMission, createTrafficAlert, getMissions, getTrafficAlerts, setActiveMission, updateMission, validateMission } from "./api";
+import { createMission, createTrafficAlert, deleteMission, getMissions, getTrafficAlerts, setActiveMission, unsetActiveMission, updateMission, validateMission } from "./api";
 import type {
   AlertSeverity,
-  AltitudeReference,
   DockSummary,
   MissionDefinition,
   MissionExecution,
+  MissionPreflightAssessment,
   MissionType,
   MissionValidationResult,
   MissionWaypointInput,
@@ -42,7 +43,7 @@ const defaultWaypoint = (latitude: number, longitude: number): MissionWaypointIn
   latitude,
   longitude,
   altitudeMeters: 80,
-  altitudeReference: "RelativeToHome",
+  altitudeReference: "Wgs84Ellipsoid",
   speedMetersPerSecond: 12,
   holdSeconds: 0,
 });
@@ -113,8 +114,12 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
   const [validation, setValidation] = useState<MissionValidationResult | null>(null);
   const [addMode, setAddMode] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [settingActive, setSettingActive] = useState(false);
-  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+  const [starting, setStarting] = useState<"PREFLIGHT" | "START_MISSION" | null>(null);
+  const [preflight, setPreflight] = useState<MissionPreflightAssessment | null>(null);
+  const startPendingRef = useRef(false);
+  const missionStartKeysRef = useRef<Record<string, string>>({});
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [mapLoaded, setMapLoaded] = useState(false);
@@ -144,11 +149,41 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
     if (!vehicleId && onlineVehicles[0]) setVehicleId(onlineVehicles[0].id);
   }, [onlineVehicles, vehicleId]);
 
+  const request = useMemo<SaveMissionDefinitionRequest>(() => ({
+    name: missionName.trim(),
+    vehicleId,
+    type: missionType,
+    waypoints,
+  }), [missionName, missionType, vehicleId, waypoints]);
+
   const selectedVehicle = vehicles.find((vehicle) => vehicle.id === vehicleId);
-  const selectedMission = missionId ? missions.find((mission) => mission.id === missionId) : undefined;
+  const selectedMission = missionId ? missions.find((mission) => mission.id === missionId && mission.vehicleId === vehicleId) : undefined;
+  const assignedMission = missions.find(mission => mission.vehicleId === vehicleId && mission.status === "Active");
+  const hasUnsavedChanges = !selectedMission || request.name !== selectedMission.name ||
+    request.type !== selectedMission.type || request.vehicleId !== selectedMission.vehicleId ||
+    waypoints.length !== selectedMission.waypoints.length || waypoints.some((point, index) =>
+      (Object.keys(point) as Array<keyof MissionWaypointInput>).some(key => point[key] !== selectedMission.waypoints[index]?.[key]));
+  const matchesAssignedRoute = Boolean(selectedMission && assignedMission?.id === selectedMission.id &&
+    assignedMission.version === selectedMission.version && !hasUnsavedChanges);
   const selectedAlert = selectedAlertId ? alerts.find((alert) => alert.id === selectedAlertId) : undefined;
   const liveMode = viewChoice?.vehicleId === vehicleId ? viewChoice.live : activeExecution?.vehicleId === vehicleId;
-  const isReadOnly = liveMode || selectedMission?.status === "Active" || selectedMission?.status === "Inactive";
+  const requestedExecutionId = new URLSearchParams(window.location.search).get("executionId");
+  const mismatchedExecutionLink = Boolean(requestedExecutionId && activeExecution && requestedExecutionId !== activeExecution.id && viewChoice?.vehicleId !== vehicleId);
+  const busy = saving || deleting || settingActive || starting !== null;
+  const isReadOnly = liveMode || busy || Boolean(selectedMission && selectedMission.status !== "Draft");
+  const hasRunningExecution = activeExecution?.vehicleId === vehicleId &&
+    !["Completed", "Cancelled", "Failed", "Aborted"].includes(activeExecution.status);
+  const canStartMission = Boolean(selectedVehicle?.online && matchesAssignedRoute &&
+    validation?.isValid && !hasRunningExecution &&
+    ["Docked", "Charging", "Standby"].includes(selectedVehicle.flightState));
+  const startHint = !selectedMission ? "Lưu tuyến mới rồi gắn cho UAV để bắt đầu."
+    : hasUnsavedChanges ? "Có thay đổi chưa lưu. Lưu tuyến rồi gắn lại cho UAV."
+    : !matchesAssignedRoute ? "Tuyến đang thiết lập chưa gắn với UAV. Gắn tuyến này trước khi bắt đầu."
+    : hasRunningExecution ? "UAV đang có chuyến bay. Chỉnh tuyến đang bay trong Chuyến bay hiện tại."
+    : !canStartMission ? "UAV phải trực tuyến, ở mặt đất và tuyến phải hợp lệ để bắt đầu."
+    : "Bắt đầu nhiệm vụ sẽ kiểm tra terrain, công trình, pin và điều kiện UAV.";
+  const visiblePreflight = !hasUnsavedChanges && preflight?.vehicleId === vehicleId &&
+    preflight.missionDefinitionId === selectedMission?.id && preflight.missionDefinitionVersion === selectedMission.version ? preflight : null;
   const homeDock = selectedVehicle
     ? docks.find((dock) => dock.id === selectedVehicle.homeDockId)
     : undefined;
@@ -160,11 +195,17 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
 
   useEffect(() => {
     let cancelled = false;
+    let lastExecutionId = new URLSearchParams(window.location.search).get("executionId");
     if (!vehicleId) return;
     setActiveExecution(null);
     const load = async () => {
-      try { const next = await getActiveMissionExecution(vehicleId); if (!cancelled) setActiveExecution(current =>
-        current?.id === next?.id && (current?.livePlan?.revision ?? 0) > (next?.livePlan?.revision ?? 0) ? current : next); }
+      try { let next = await getActiveMissionExecution(vehicleId);
+        if (next) lastExecutionId = next.id;
+        else if (lastExecutionId) next = await getMissionExecution(lastExecutionId);
+        if (next?.vehicleId !== vehicleId) next = null;
+        const received = next;
+        if (!cancelled) setActiveExecution(current =>
+        current?.id === received?.id && (current?.livePlan?.revision ?? 0) > (received?.livePlan?.revision ?? 0) ? current : received); }
       catch (reason) { if (!cancelled) setError(reason instanceof Error ? reason.message : "Không thể tải chuyến bay"); }
     };
     void load(); const timer = window.setInterval(() => void load(), 1000);
@@ -178,9 +219,11 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
 
   useEffect(() => {
     if (!vehicleId) return;
+    let cancelled = false;
     getMissions(vehicleId)
-      .then(setMissions)
-      .catch((reason: Error) => setError(reason.message));
+      .then(routes => { if (!cancelled) setMissions(routes); })
+      .catch((reason: Error) => { if (!cancelled) setError(reason.message); });
+    return () => { cancelled = true; };
   }, [vehicleId]);
 
   useEffect(() => {
@@ -335,7 +378,6 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
       }
       if (!addModeRef.current || readOnlyRef.current) return;
       setWaypoints((current) => [...current, defaultWaypoint(event.lngLat.lat, event.lngLat.lng)]);
-      setHasUnsavedChanges(true);
     });
     mapRef.current = map;
     return () => {
@@ -418,7 +460,6 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
         setWaypoints((current) => current.map((item, itemIndex) => itemIndex === index
           ? { ...item, latitude: position.lat, longitude: position.lng }
           : item));
-        setHasUnsavedChanges(true);
       });
       return marker;
     });
@@ -438,13 +479,6 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
     (map.getSource("mission-route") as GeoJSONSource | undefined)?.setData(route);
   }, [homeDock, waypoints, mapLoaded, isReadOnly, liveMode]);
 
-  const request = useMemo<SaveMissionDefinitionRequest>(() => ({
-    name: missionName,
-    vehicleId,
-    type: missionType,
-    waypoints,
-  }), [missionName, missionType, vehicleId, waypoints]);
-
   useEffect(() => {
     if (!vehicleId || liveMode) return;
     const timeout = window.setTimeout(() => {
@@ -459,7 +493,6 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
     setWaypoints((current) => current.map((waypoint, itemIndex) => itemIndex === index
       ? { ...waypoint, ...patch }
       : waypoint));
-    setHasUnsavedChanges(true);
   };
 
   const moveWaypoint = (index: number, direction: -1 | 1) => {
@@ -470,16 +503,14 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
       [next[index], next[target]] = [next[target], next[index]];
       return next;
     });
-    setHasUnsavedChanges(true);
   };
 
   const removeWaypoint = (index: number) => {
     setWaypoints((current) => current.filter((_, itemIndex) => itemIndex !== index));
-    setHasUnsavedChanges(true);
   };
 
   const save = async () => {
-    if (!validation?.isValid) return;
+    if (isReadOnly || !hasUnsavedChanges || !validation?.isValid) return;
     setSaving(true);
     setError(null);
     setMessage(null);
@@ -489,8 +520,7 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
         : await createMission(request);
       setMissionId(saved.id);
       setMissions((current) => [saved, ...current.filter((item) => item.id !== saved.id)]);
-      setMessage(`Đã lưu draft v${saved.version}`);
-      setHasUnsavedChanges(false);
+      setMessage(`Đã lưu tuyến mẫu v${saved.version}. Chuyến bay hiện tại giữ nguyên tuyến execution.`);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Không thể lưu mission");
     } finally {
@@ -505,7 +535,18 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
     setWaypoints([]);
     setMessage(null);
     setError(null);
-    setHasUnsavedChanges(false);
+  };
+
+  const deleteRoute = async () => {
+    if (!missionId || deleting || !window.confirm(`Xóa tuyến mẫu “${missionName}”? Lịch sử và chuyến bay đang chạy vẫn được giữ nguyên. Tuyến sẽ không còn dùng để bắt đầu chuyến bay mới.`)) return;
+    setDeleting(true); setError(null); setMessage(null);
+    try {
+      await deleteMission(missionId);
+      setMissions(current => current.filter(mission => mission.id !== missionId));
+      newMission();
+      setMessage("Đã xóa tuyến mẫu. Lịch sử và execution đang chạy được giữ nguyên.");
+    } catch (reason) { setError(reason instanceof Error ? reason.message : "Không thể xóa tuyến"); }
+    finally { setDeleting(false); }
   };
 
   const loadMission = (id: string) => {
@@ -525,7 +566,6 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
     setMessage(mission.status === "Draft"
       ? `Đang chỉnh sửa draft v${mission.version}`
       : `Đang xem tuyến ${mission.status.toLowerCase()} v${mission.version}`);
-    setHasUnsavedChanges(false);
   };
 
   const createIncidentResponseRoute = (alert: TrafficAlert) => {
@@ -535,7 +575,6 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
     setWaypoints([defaultWaypoint(alert.latitude, alert.longitude)]);
     setMessage(`Đã dùng vị trí ${alert.code} làm điểm xử lý sự cố. Có thể thêm waypoint tiếp cận nếu cần.`);
     setError(null);
-    setHasUnsavedChanges(true);
     setAddMode(true);
     mapRef.current?.flyTo({ center: [alert.longitude, alert.latitude], zoom: 16, essential: true });
   };
@@ -587,19 +626,62 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
   };
 
   const setAsActiveRoute = async () => {
-    if (!missionId || hasUnsavedChanges || !validation?.isValid) return;
+    if (!selectedMission || busy || liveMode) return;
+    const assign = selectedMission.status === "Draft";
+    if (assign && (hasUnsavedChanges || !validation?.isValid)) return;
     setSettingActive(true);
     setError(null);
     setMessage(null);
     try {
-      const active = await setActiveMission(missionId);
+      const route = assign ? await setActiveMission(selectedMission.id) : await unsetActiveMission(selectedMission.id);
       setMissions(await getMissions(vehicleId));
-      setMessage(`Đã set “${active.name}” làm tuyến hoạt động cho ${active.vehicleId}.`);
+      setPreflight(null);
+      setMessage(assign ? `Đã gắn “${route.name}” v${route.version} cho ${route.vehicleId}.` : `Đã gỡ “${route.name}” về Draft. Có thể chỉnh sửa; không cần gắn tuyến khác.`);
       setAddMode(false);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Không thể set tuyến tuần tra");
+      setError(reason instanceof Error ? reason.message : "Không thể gắn/gỡ tuyến");
     } finally {
       setSettingActive(false);
+    }
+  };
+
+  const beginMission = async () => {
+    if (!selectedMission || !canStartMission || startPendingRef.current) return;
+    startPendingRef.current = true;
+    setStarting("PREFLIGHT");
+    setPreflight(null); setError(null); setMessage(null);
+    const key = missionStartKeysRef.current[vehicleId] ?? `${vehicleId}-start-${crypto.randomUUID()}`;
+    missionStartKeysRef.current[vehicleId] = key;
+    try {
+      const assessment = await runMissionPreflight(vehicleId);
+      if (assessment.missionDefinitionId !== selectedMission.id || assessment.missionDefinitionVersion !== selectedMission.version) {
+        setMissions(await getMissions(vehicleId));
+        throw new Error("Tuyến hoạt động đã thay đổi. Chọn lại tuyến và kiểm tra trước khi bắt đầu.");
+      }
+      setPreflight(assessment);
+      if (assessment.decision !== "Accepted") {
+        throw new Error(assessment.checks.filter(check => check.status === "Failed").map(check => check.message).join(" · ") || "Preflight rejected");
+      }
+      if (!window.confirm(
+        `Bắt đầu tuyến “${selectedMission.name}” v${selectedMission.version} với ${vehicleId}?\n\n` +
+        `PREFLIGHT ACCEPTED · Pin khi hạ cánh: ${assessment.projectedLandingBatteryPercent.toFixed(1)}%\n` +
+        `Khoảng cách terrain nhỏ nhất: ${assessment.minimumTerrainClearanceMeters?.toFixed(1) ?? "--"} m\n` +
+        `Khoảng cách công trình nhỏ nhất: ${assessment.minimumObstacleClearanceMeters?.toFixed(1) ?? "N/A"} m\n` +
+        `${assessment.mappedObstacleCount} công trình OSM. OSM chưa bảo đảm phủ cây, dây điện và vật cản tạm thời.`,
+      )) return;
+      setStarting("START_MISSION");
+      const result = await startMission(vehicleId, key, selectedMission);
+      setActiveExecution(result.execution);
+      setViewChoice({ vehicleId, live: true });
+      if (result.preflight) setPreflight(result.preflight);
+      delete missionStartKeysRef.current[vehicleId];
+      setMessage(`Đã bắt đầu nhiệm vụ với ${vehicleId}. Theo dõi tiến trình trên bản đồ; mở Live Monitor khi cần xem camera.`);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Không thể bắt đầu nhiệm vụ");
+      void getMissions(vehicleId).then(setMissions).catch(() => {});
+    } finally {
+      startPendingRef.current = false;
+      setStarting(null);
     }
   };
 
@@ -612,27 +694,29 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
         </div>
         <div className="mission-toolbar-fields">
           <div className="map-view-toggle" aria-label="Ngữ cảnh tuyến">
-            <button className={!liveMode ? "active" : ""} onClick={() => setViewChoice({ vehicleId, live: false })}>Tuyến mẫu</button>
-            <button className={liveMode ? "active" : ""} onClick={() => setViewChoice({ vehicleId, live: true })}>Chuyến bay hiện tại</button>
+            <button disabled={busy} className={!liveMode ? "active" : ""} onClick={() => setViewChoice({ vehicleId, live: false })}>Tuyến mẫu</button>
+            <button disabled={busy} className={liveMode ? "active" : ""} onClick={() => setViewChoice({ vehicleId, live: true })}>Chuyến bay hiện tại</button>
           </div>
           <label>
             <span>UAV</span>
-            <select value={vehicleId} onChange={(event) => { setVehicleId(event.target.value); setMissions([]); newMission(); }}>
+            <select disabled={busy} value={vehicleId} onChange={(event) => { setVehicleId(event.target.value); setMissions([]); newMission(); }}>
               {onlineVehicles.map((vehicle) => <option key={vehicle.id} value={vehicle.id}>{vehicle.id} · {vehicle.displayName}</option>)}
             </select>
           </label>
           {!liveMode && <label>
-            <span>DRAFT ĐÃ LƯU</span>
-            <select value={missionId ?? ""} onChange={(event) => event.target.value ? loadMission(event.target.value) : newMission()}>
+            <span>TUYẾN ĐÃ LƯU</span>
+            <select disabled={busy} value={missionId ?? ""} onChange={(event) => event.target.value ? loadMission(event.target.value) : newMission()}>
               <option value="">Mission mới</option>
               {missions.map((mission) => <option key={mission.id} value={mission.id}>{mission.name} · v{mission.version} · {mission.status}</option>)}
             </select>
           </label>}
-          {!liveMode && <button className="secondary-action" onClick={newMission}>Mission mới</button>}
+          {!liveMode && <button disabled={busy} className="secondary-action" onClick={newMission}>Mission mới</button>}
+          {vehicleTelemetry[vehicleId]?.inAir && <Link className="monitor-edit-route" to={`/monitor?vehicleId=${encodeURIComponent(vehicleId)}`}>Theo dõi trên Live Monitor</Link>}
         </div>
       </div>
 
       {(error || message) && <div className={`planner-message ${error ? "error" : "success"}`}>{error ?? message}</div>}
+      {mismatchedExecutionLink && <div className="planner-message error" role="alert">Liên kết đang trỏ tới một chuyến bay khác. Chọn “Chuyến bay hiện tại” để xác nhận mở execution đang chạy.</div>}
 
       <div className="mission-workspace">
         <div className="mission-map-panel panel">
@@ -665,7 +749,7 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
                 docks={docks}
                 alerts={alerts}
                 vehicleTelemetry={vehicleTelemetry}
-                waypoints={waypoints}
+                waypoints={liveMode ? activeExecution?.livePlan?.waypoints ?? [] : waypoints}
                 homeDock={homeDock}
                 selectedVehicleId={vehicleId}
                 visibleLayers={visibleLayers}
@@ -733,7 +817,7 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
                 <div><dt>Hướng / làn</dt><dd>{[selectedAlert.direction, selectedAlert.lane].filter(Boolean).join(" · ") || "--"}</dd></div>
                 <div><dt>Nguồn</dt><dd>{selectedAlert.sourceId ?? selectedAlert.sourceType}</dd></div>
               </dl>
-              <button className="create-incident-route" onClick={() => createIncidentResponseRoute(selectedAlert)}>Tạo tuyến xử lý sự cố</button>
+              <button disabled={busy} className="create-incident-route" onClick={() => createIncidentResponseRoute(selectedAlert)}>Tạo tuyến xử lý sự cố</button>
             </article>
           )}
           <div className="map-instruction">
@@ -742,7 +826,7 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
           </div>
         </div>
 
-        {liveMode ? <ExecutionRouteEditor key={vehicleId} execution={activeExecution?.vehicleId === vehicleId ? activeExecution : null}
+        {liveMode ? <ExecutionRouteEditor key={vehicleId} execution={!mismatchedExecutionLink && activeExecution?.vehicleId === vehicleId ? activeExecution : null}
           map={mapLoaded && mapViewMode === "2d" ? mapRef.current : null} telemetry={vehicleTelemetry[vehicleId]}
           home={homeDock} onApplied={setActiveExecution} /> : <aside className="mission-editor panel">
           <div className="editor-heading">
@@ -750,14 +834,16 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
             <span className="count-badge">{waypoints.length}</span>
           </div>
           <div className="mission-form">
+            <p className="execution-route-note">Tuyến gắn với UAV: <strong>{assignedMission ? `${assignedMission.name} · v${assignedMission.version}` : "Chưa gắn tuyến"}</strong></p>
+            <p className="execution-route-note">Đang thiết lập: {selectedMission ? `${selectedMission.name} · v${selectedMission.version} · ${selectedMission.status}` : "Tuyến mới"}. {selectedMission?.status === "Active" ? "Gỡ tuyến trước khi chỉnh sửa." : selectedMission?.status === "Inactive" ? "Chuyển về nháp trước khi chỉnh sửa." : hasUnsavedChanges ? "Có thay đổi chưa lưu." : "Đã khớp bản lưu."}</p>
             <div className="mission-definition-fields">
               <label className="field">
                 <span>TÊN MISSION</span>
-                <input disabled={isReadOnly} value={missionName} maxLength={120} onChange={(event) => { setMissionName(event.target.value); setHasUnsavedChanges(true); }} />
+                <input disabled={isReadOnly} value={missionName} maxLength={120} onChange={(event) => { setMissionName(event.target.value); }} />
               </label>
               <label className="field">
                 <span>LOẠI MISSION</span>
-                <select disabled={isReadOnly} value={missionType} onChange={(event) => { setMissionType(event.target.value as MissionType); setHasUnsavedChanges(true); }}>
+                <select disabled={isReadOnly} value={missionType} onChange={(event) => { setMissionType(event.target.value as MissionType); }}>
                   <option value="Patrol">Patrol</option>
                   <option value="IncidentResponse">Incident response</option>
                 </select>
@@ -786,8 +872,7 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
                   </div>
                 </div>
                 <div className="waypoint-fields">
-                  <label><span>ĐỘ CAO (m)</span><input disabled={isReadOnly} type="number" min="10" max="500" value={waypoint.altitudeMeters} onChange={(event) => updateWaypoint(index, { altitudeMeters: Number(event.target.value) })} /></label>
-                  <label><span>HỆ QUY CHIẾU</span><select disabled={isReadOnly} value={waypoint.altitudeReference} onChange={(event) => updateWaypoint(index, { altitudeReference: event.target.value as AltitudeReference })}><option value="RelativeToHome">So với Home</option><option value="RelativeToTerrain">So với địa hình</option><option value="MeanSeaLevel">MSL</option></select></label>
+                  <label><span>CAO ĐỘ TUYỆT ĐỐI (m)</span><input disabled={isReadOnly} type="number" min="-1000" max="500" value={waypoint.altitudeMeters} onChange={(event) => updateWaypoint(index, { altitudeMeters: Number(event.target.value) })} /></label>
                   <label><span>TỐC ĐỘ (m/s)</span><input disabled={isReadOnly} type="number" min="1" max="30" value={waypoint.speedMetersPerSecond} onChange={(event) => updateWaypoint(index, { speedMetersPerSecond: Number(event.target.value) })} /></label>
                   <label><span>GIỮ (giây)</span><input disabled={isReadOnly} type="number" min="0" max="600" value={waypoint.holdSeconds} onChange={(event) => updateWaypoint(index, { holdSeconds: Number(event.target.value) })} /></label>
                 </div>
@@ -797,16 +882,27 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
 
           <div className="validation-area">
             {validation?.isValid ? (
-              <span className="validation-ok">✓ Mission draft hợp lệ</span>
+              <span className="validation-ok">✓ Thông tin tuyến hợp lệ. Khả năng bay được kiểm tra bằng preflight khi thực thi.</span>
             ) : (
               <ul>{validation?.errors.map((item) => <li key={item}>{item}</li>)}</ul>
             )}
           </div>
+          {visiblePreflight && <div className={`preflight-summary preflight-${visiblePreflight.decision.toLowerCase()}`}>
+            <strong>PREFLIGHT {visiblePreflight.decision.toUpperCase()}</strong>
+            <span>Pin hạ cánh: {visiblePreflight.projectedLandingBatteryPercent.toFixed(1)}%</span>
+            <span>Terrain clearance: {visiblePreflight.minimumTerrainClearanceMeters?.toFixed(1) ?? "--"} m</span>
+            <span>Building clearance: {visiblePreflight.minimumObstacleClearanceMeters?.toFixed(1) ?? "N/A"} m</span>
+            {visiblePreflight.checks.filter(check => check.status !== "Passed").map(check => <span key={check.code}>{check.message}</span>)}
+          </div>}
           <div className="mission-actions">
-            <button className="save-mission" disabled={isReadOnly || !validation?.isValid || saving} onClick={() => void save()}>{saving ? "Đang lưu..." : "Lưu draft"}</button>
-            <button className="start-mission" disabled={!missionId || hasUnsavedChanges || !validation?.isValid || selectedMission?.status === "Active" || settingActive} onClick={() => void setAsActiveRoute()}>{settingActive ? "Đang set..." : selectedMission?.status === "Active" ? "Tuyến đang hoạt động" : "Set tuyến hoạt động"}</button>
+            <button className="save-mission" disabled={isReadOnly || !hasUnsavedChanges || !validation?.isValid} onClick={() => void save()}>{saving ? "Đang lưu..." : missionId ? "Lưu thay đổi tuyến" : "Lưu tuyến mới"}</button>
+            <button className="secondary-action delete-mission" disabled={!missionId || busy} onClick={() => void deleteRoute()}>{deleting ? "Đang xóa..." : "Xóa tuyến"}</button>
+            <button className="start-mission" disabled={busy || !selectedMission || (selectedMission.status === "Draft" && (hasUnsavedChanges || !validation?.isValid))} onClick={() => void setAsActiveRoute()}>{settingActive ? "Đang cập nhật…" : selectedMission?.status === "Active" ? "Gỡ tuyến khỏi UAV" : selectedMission?.status === "Inactive" ? "Chuyển về bản nháp" : "Gắn tuyến cho UAV"}</button>
+            <button className="save-mission" disabled={busy || !canStartMission} title={startHint} onClick={() => void beginMission()}>
+              {starting === "PREFLIGHT" ? "Đang kiểm tra khả năng bay…" : starting === "START_MISSION" ? "Đang bắt đầu…" : "Bắt đầu nhiệm vụ"}
+            </button>
           </div>
-          <p className="simulator-limits">Altitude 10–500 m và speed 1–30 m/s chỉ là giới hạn simulator, chưa phải specification UA.</p>
+          <p className="execution-route-note" role="status">{startHint}</p>
         </aside>}
       </div>
     </section>

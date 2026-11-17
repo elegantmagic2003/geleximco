@@ -48,16 +48,33 @@ public static class DatabaseInitializer
 
         if (!await db.Docks.AnyAsync(cancellationToken))
         {
-            db.Docks.AddRange(
+            DockEntity[] docks = [
                 Dock("Q20-DOCK-01", "Dock North", "DOCK-GX-0001", "1.9.0-sim", "Q20N-01", 20.99120, 105.86140, true),
                 Dock("Q20-DOCK-02", "Dock East", "DOCK-GX-0002", "1.9.0-sim", "Q20N-02", 20.99450, 105.86600, true),
                 Dock("Q20-DOCK-03", "Dock South", "DOCK-GX-0003", "1.9.0-sim", "Q20N-03", 20.98831, 105.85472, true),
-                Dock("Q20-DOCK-04", "Dock Maintenance", "DOCK-GX-0004", "1.8.4-sim", "Q20N-04", 20.98390, 105.84810, false));
+                Dock("Q20-DOCK-04", "Dock Maintenance", "DOCK-GX-0004", "1.8.4-sim", "Q20N-04", 20.98390, 105.84810, false)
+            ];
+            // Seed ground-level demo Docks from real terrain, never a placeholder height.
+            var terrain = services.GetRequiredService<ITerrainElevationProvider>();
+            var samples = await terrain.SampleAsync(docks.Select(d => new GeoCoordinate(d.Location.Y, d.Location.X)).ToArray(), cancellationToken);
+            if (samples.Count != docks.Length || samples.Where((sample, i) =>
+                    !double.IsFinite(sample.EllipsoidHeightMeters) ||
+                    sample.Latitude != docks[i].Location.Y || sample.Longitude != docks[i].Location.X).Any())
+                throw new InvalidOperationException("Cannot initialize demo Docks without valid terrain at their coordinates.");
+            for (var i = 0; i < docks.Length; i++) docks[i].EllipsoidHeightMeters = samples[i].EllipsoidHeightMeters;
+            db.Docks.AddRange(docks);
         }
 
         if (!await db.VehicleTelemetrySnapshots.AnyAsync(cancellationToken))
         {
-            db.VehicleTelemetrySnapshots.AddRange(SimulatorSeedData.Vehicles(now).Select(item =>
+            var homes = await db.Docks.ToDictionaryAsync(d => d.Id, cancellationToken);
+            foreach (var dock in db.Docks.Local) homes[dock.Id] = dock;
+            db.VehicleTelemetrySnapshots.AddRange(SimulatorSeedData.Vehicles(now).Select(item => item with {
+                Latitude = homes[item.HomeDockId].Location.Y, Longitude = homes[item.HomeDockId].Location.X,
+                AltitudeMeters = homes[item.HomeDockId].EllipsoidHeightMeters,
+                EllipsoidHeightMeters = homes[item.HomeDockId].EllipsoidHeightMeters,
+                TerrainElevationMeters = homes[item.HomeDockId].EllipsoidHeightMeters
+            }).Select(item =>
                 new VehicleTelemetrySnapshotEntity
                 {
                     VehicleId = item.VehicleId,

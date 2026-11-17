@@ -28,24 +28,26 @@ public sealed class InMemoryMissionStartService : IMissionStartService
 
     public async Task<StartMissionResult> StartAsync(
         string vehicleId,
-        string? idempotencyKey,
+        StartMissionRequest request,
         CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(idempotencyKey))
+        if (string.IsNullOrWhiteSpace(request.IdempotencyKey))
         {
             throw new ArgumentException("IdempotencyKey is required to start a mission.");
         }
 
-        var key = idempotencyKey.Trim();
+        var key = request.IdempotencyKey.Trim();
         var scopedKey = $"{vehicleId}:START_MISSION:{key}";
         var candidate = new Lazy<Task<StartMissionResult>>(
-            () => ExecuteStartAsync(vehicleId, key),
+            () => ExecuteStartAsync(vehicleId, key, request),
             LazyThreadSafetyMode.ExecutionAndPublication);
         var operation = _operations.GetOrAdd(scopedKey, candidate);
 
         try
         {
-            return await operation.Value.WaitAsync(cancellationToken);
+            var result = await operation.Value.WaitAsync(cancellationToken);
+            RequireRequestedRoute(request, result.Execution.MissionDefinitionId, result.Execution.MissionDefinitionVersion);
+            return result;
         }
         catch
         {
@@ -58,7 +60,7 @@ public sealed class InMemoryMissionStartService : IMissionStartService
         }
     }
 
-    private async Task<StartMissionResult> ExecuteStartAsync(string vehicleId, string idempotencyKey)
+    private async Task<StartMissionResult> ExecuteStartAsync(string vehicleId, string idempotencyKey, StartMissionRequest request)
     {
         var vehicleLock = _vehicleLocks.GetOrAdd(vehicleId, _ => new SemaphoreSlim(1, 1));
         await vehicleLock.WaitAsync();
@@ -74,6 +76,7 @@ public sealed class InMemoryMissionStartService : IMissionStartService
                 var existingExecution = _executions.GetExecution(existingExecutionId)
                     ?? throw new InvalidOperationException(
                         "The idempotent mission command references a missing execution.");
+                RequireRequestedRoute(request, existingExecution.MissionDefinitionId, existingExecution.MissionDefinitionVersion);
                 if (existingExecution.CommandId != existingCommand.Id)
                 {
                     existingExecution = _executions.AttachCommand(existingExecution.Id, existingCommand.Id);
@@ -84,12 +87,16 @@ public sealed class InMemoryMissionStartService : IMissionStartService
 
             var mission = _missions.GetActiveMission(vehicleId)
                 ?? throw new ArgumentException($"Vehicle '{vehicleId}' has no active mission definition.");
+            RequireRequestedRoute(request, mission.Id, mission.Version);
 
             var preflight = await _preflight.AssessAsync(mission, CancellationToken.None);
             if (preflight.Decision != PreflightDecision.Accepted)
             {
                 throw new PreflightRejectedException(preflight);
             }
+            var assigned = _missions.GetActiveMission(vehicleId);
+            if (assigned?.Id != mission.Id || assigned.Version != mission.Version)
+                throw new InvalidOperationException("The assigned route changed during preflight. Check the route again before starting.");
 
             execution = _executions.Create(mission);
             _executions.UpdateProgress(execution.Id, MissionExecutionStatus.Uploading);
@@ -117,5 +124,12 @@ public sealed class InMemoryMissionStartService : IMissionStartService
         {
             vehicleLock.Release();
         }
+    }
+
+    private static void RequireRequestedRoute(StartMissionRequest request, Guid id, int version)
+    {
+        if ((request.MissionDefinitionId is { } expectedId && expectedId != id) ||
+            (request.MissionDefinitionVersion is { } expectedVersion && expectedVersion != version))
+            throw new InvalidOperationException("The assigned route no longer matches the selected route/version. Reload and check the route before starting.");
     }
 }

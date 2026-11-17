@@ -25,8 +25,15 @@ public static class MissionEndpoints
             Guid missionId,
             SaveMissionDefinitionRequest request,
             IMissionService service) => Results.Ok(service.Update(missionId, request)));
+        missions.MapDelete("/{missionId:guid}", (Guid missionId, IMissionService service) =>
+        {
+            service.Delete(missionId);
+            return Results.NoContent();
+        });
         missions.MapPost("/{missionId:guid}/set-active", (Guid missionId, IMissionService service) =>
             Results.Ok(service.SetActive(missionId)));
+        missions.MapPost("/{missionId:guid}/unset-active", (Guid missionId, IMissionService service) =>
+            Results.Ok(service.UnsetActive(missionId)));
 
         var vehicles = endpoints.MapGroup("/api/vehicles/{vehicleId}");
         vehicles.MapGet("/active-mission", (string vehicleId, IMissionService service) =>

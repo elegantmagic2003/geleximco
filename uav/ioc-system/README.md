@@ -113,10 +113,50 @@ trạng thái/kết quả command. Đường về tự động cuối mission c�
 RESUME một RTH sau HOLD sẽ kiểm tra và lập lại đoạn còn lại trước khi bay tiếp.
 
 Đây là tìm kiếm hữu hạn trên dữ liệu hiện có, không phải bộ tránh va chạm được chứng nhận.
-Cao độ ellipsoid của Home Dock phải đúng để kiểm tra cột hạ cánh; seed demo hiện dùng
-giá trị 0 nên có thể cần hiệu chỉnh trước khi dùng dữ liệu địa hình thật.
+Cao độ ellipsoid của Home Dock phải đúng để kiểm tra cột hạ cánh. Với các Dock demo
+đặt trên mặt đất, dừng API rồi đồng bộ cao độ từ Cesium World Terrain trước khi kiểm thử:
+
+```powershell
+dotnet run --project src/Ioc.Api -- --sync-dock-terrain
+```
+
+Lệnh dùng connection string và Cesium token như API, không khởi động simulator. Nó chặn
+khi có phiên kết nối khác tới database, execution/command đang chạy hoặc snapshot UAV
+còn trên không/không chắc chắn. Toàn bộ cao độ Dock và snapshot UAV ở mặt đất được cập nhật
+trong một transaction; thời điểm telemetry được giữ nguyên và AMSL bị xóa vì chưa có geoid.
+Các giá trị âm WGS84 ellipsoid là hợp lệ. Dock trên mái nhà cần cao độ khảo sát của vị trí
+Dock, không dùng phép đồng bộ mặt đất này. Đổi connection string qua environment để áp dụng
+cùng bước đồng bộ cho database kiểm thử riêng.
 OSM không bảo đảm có đủ dây điện, cây, cần cẩu hay vật cản mới; tích hợp UA thật cần
 giới hạn bay, dữ liệu vật cản và cơ chế failsafe của thiết bị.
+
+## Điều chỉnh execution đang bay
+
+GIS tự mở **Chuyến bay hiện tại** khi UAV được chọn có execution đang chạy. **Tuyến mẫu**
+vẫn là ngữ cảnh riêng. Từ Live Monitor dùng **Điều chỉnh tuyến trên GIS** để giữ UAV đang xem.
+Trong panel bên phải chọn **Điều chỉnh nhiệm vụ**, thêm điểm bằng click trên bản đồ 2D,
+kéo marker đổi vị trí, đổi thứ tự/độ cao/tốc độ/thời gian treo hoặc xóa điểm chưa hoàn thành.
+Tuyến đang áp dụng là nét xanh; bản nháp nét vàng đứt, điểm dự kiến xóa có dấu × đỏ.
+Màn Mission Executions cũng cho xóa waypoint trực tiếp qua cùng API và kiểm tra.
+
+Chỉ nút **Kiểm tra & áp dụng vào chuyến bay** mới gửi thay đổi tới UAV. Backend giữ vị trí,
+kiểm tra chặng nối từ vị trí thực tế qua toàn bộ điểm còn lại, clearance terrain/OSM,
+giới hạn simulator, thời gian treo và pin dự kiến bao gồm đường về. Kiểm tra lỗi/timeout
+thì giữ nguyên revision cũ và tạm dừng mission. Nếu trước đó người vận hành đã HOLD,
+áp dụng thành công cũng không tự RESUME. RTH/LAND được ưu tiên hơn yêu cầu chỉnh đang chờ.
+
+`PUT /api/mission-executions/{executionId}/route` nhận `expectedRevision`, `idempotencyKey`
+và danh sách waypoint có ID ổn định. Snapshot gốc và mission definition giữ nguyên;
+`livePlan` chứa revision đã áp dụng, lịch sử thay đổi, điểm đã hoàn thành, điểm hiện tại,
+phase và thời lượng quan sát. Revision cũ hoặc chỉnh/xóa/di chuyển điểm đã hoàn thành bị chặn.
+Simulator hiện xác nhận áp dụng tại ranh giới lưu plan và đổi runtime; adapter UA thật phải
+bổ sung acknowledgement/reconciliation của thiết bị trước khi công bố revision đã áp dụng.
+
+Thời gian treo là **tổng thời lượng quan sát**: đã quan sát 20 s, đổi tổng thành 90 s thì còn 70 s.
+HOLD không cộng vào thời lượng này; đổi vị trí điểm đang quan sát sẽ bắt đầu lại quan sát tại
+vị trí mới. Xóa toàn bộ điểm còn lại giữ cùng execution ở `Paused/AwaitingInstructions`,
+không tự hoàn thành hay RTH. Thêm điểm sau đó vẫn cần RESUME nếu execution đang bị HOLD.
+Migration `AddLiveExecutionPlans` được áp dụng tự động khi API khởi động.
 
 ## Chạy media gateway
 
@@ -214,7 +254,9 @@ Realtime inventory được quản lý tại `OperationsProvider`; chuyển màn
 - `POST /api/missions/validate`
 - `POST /api/missions`
 - `PUT /api/missions/{missionId}`
+- `DELETE /api/missions/{missionId}`
 - `POST /api/missions/{missionId}/set-active`
+- `POST /api/missions/{missionId}/unset-active`
 - `GET /api/vehicles/{vehicleId}/active-mission`
 - `POST /api/vehicles/{vehicleId}/missions/start`
 - `GET /api/mission-executions?vehicleId={vehicleId}`
@@ -260,22 +302,64 @@ Planner có hai chế độ xem dùng chung dữ liệu tọa độ WGS84:
 
 Chế độ 3D ghép Google Photorealistic/terrain imagery với Cesium OSM Buildings. Google hiện chưa công bố 3D surface coverage tại Việt Nam nên riêng Google Tiles thường chỉ cho ảnh phủ trên địa hình; OSM Buildings bổ sung footprint công trình cùng độ cao thật hoặc `estimatedHeight`. Nếu Google không tải được, ứng dụng vẫn giữ OSM Buildings trên Cesium World Terrain. Token đánh giá đi kèm CesiumJS chỉ phù hợp để phát triển nhanh; để demo ổn định, sao chép `web/.env.example` thành `web/.env.local` rồi cấu hình `VITE_CESIUM_ION_TOKEN`. Có thể dùng trực tiếp Google Map Tiles API bằng `VITE_GOOGLE_MAPS_API_KEY`, nhưng Google Cloud project phải bật billing và Map Tiles API. Không commit các token/key này vào repository.
 
-### Quy ước độ cao
+### Cao độ dùng chung
 
-Tọa độ ngang của UAV, Dock, waypoint và cảnh báo dùng longitude/latitude WGS84. Độ cao luôn phải đi kèm `AltitudeReference`, không được suy đoán chỉ từ một số `AltitudeMeters`:
+Toàn hệ thống dùng **cao độ tuyệt đối WGS84 ellipsoid**, đơn vị mét: Dock, telemetry UAV,
+waypoint, terrain và đỉnh công trình. UI chỉ có trường **Cao độ tuyệt đối (m)**, không cho
+chọn hệ quy chiếu. `AltitudeMeters` là cao độ tuyệt đối; `AltitudeReference` chỉ còn là metadata
+cố định `Wgs84Ellipsoid`. Client không gửi metadata này thì waypoint mặc định cũng là ellipsoid.
+API từ chối các mốc tương đối/MSL cho lệnh và tuyến mới. Cesium đặt trực tiếp cao độ đã nhập,
+không cộng cao độ Dock hoặc terrain lần nữa. Giá trị âm là hợp lệ.
 
-- `RelativeToHome`: cao hơn vị trí Home Dock; là mặc định tương thích với dữ liệu mission hiện tại.
-- `RelativeToTerrain`: độ cao AGL so với địa hình ngay dưới UAV.
-- `MeanSeaLevel`: độ cao MSL/AMSL.
-- `Wgs84Ellipsoid`: độ cao ellipsoid, phù hợp với tọa độ 3D GeoJSON/Cesium và một số API thiết bị.
+Ellipsoid không phải mực nước biển: địa hình và Dock trên mặt đất vẫn có thể mang cao độ
+ellipsoid âm. Dock demo được đồng bộ từ Cesium World Terrain tại chính tọa độ Dock bằng
+`--sync-dock-terrain`, không đặt một cao độ giả để ép số dương.
+Database mới cũng lấy mẫu terrain khi tạo Dock demo; nếu không lấy được dữ liệu thì không
+tạo Dock với cao độ mặc định. Dock đã lưu chỉ thay đổi cao độ qua thao tác đồng bộ chủ động.
 
-`DockSummary.EllipsoidHeightMeters` lưu độ cao tuyệt đối của Dock. Telemetry có thể đồng thời chứa độ cao tương đối, ellipsoid, AMSL, cao độ địa hình và khoảng cách tới địa hình nếu UA cung cấp. Mission hiện không cho nhập `Wgs84Ellipsoid` trực tiếp để tránh biến sai số GNSS/geoid thành cao độ bay.
+Ví dụ Dock ở 10 m, UAV/waypoint ở 80 m thì chênh cao so với Dock là 70 m. Đỉnh công trình
+được chuẩn hóa bằng cao độ terrain cộng chiều cao công trình từ OSM; preflight so sánh cao độ
+UAV với cao độ tuyệt đối của terrain/đỉnh công trình. Clearance là khoảng cách, không phải
+một hệ cao độ khác. Giới hạn cao độ simulator hiện tại là -1000 đến 500 m ellipsoid, ngoài ra
+phải vượt kiểm tra clearance, pin và các điều kiện bay.
 
-Simulator tạm quy đổi `MeanSeaLevel` sang độ cao tương đối bằng cách trừ độ cao ellipsoid của Home Dock. Đây là phép gần đúng; khi có ICD của UA hoặc dịch vụ geoid/terrain thật phải thay bằng phép chuyển đổi datum chính xác. GeoJSON position có phần tử thứ ba luôn được hiểu là độ cao ellipsoid theo RFC 7946, không dùng để nhét AGL/MSL khi chưa chuyển đổi.
+`TakeoffAltitudeMeters`, `ReturnToHomeAltitudeMeters` và `MaximumReturnHomeAltitudeMeters`
+trong cấu hình cũng là cao độ tuyệt đối. Cất cánh có thể nâng đích lên để bảo đảm clearance
+tối thiểu tại Dock; RTH chỉ nâng cao độ hoặc tìm đường vòng sau preflight. Hạ tại Home Dock
+kết thúc ở cao độ ellipsoid của Dock, không phải 0 m.
 
-Mission Planner không bắt đầu chuyến bay. Người lập tuyến lưu draft rồi chọn `Set tuyến cố định`; mỗi UAV chỉ có một tuyến `Active`, tuyến active trước đó tự chuyển thành `Inactive`.
+Với database đã có dữ liệu tương đối, dừng API và chạy một lần trước khi khởi động lại:
 
-Nút `Start Mission` nằm trong Device Operations của UAV. Simulator lấy tuyến `Active`, bay lần lượt qua waypoint rồi tự quay về Home Dock. `TAKEOFF` độc lập vẫn được giữ cho mục đích kiểm thử hoặc vận hành thủ công sau này.
+```powershell
+dotnet run --project src/Ioc.Api -- --normalize-altitudes
+```
+
+Lệnh chuyển waypoint tuyến mẫu, snapshot execution, live plan/lịch sử revision và snapshot UAV
+trong một transaction. Tương đối Home được cộng đúng cao độ Dock đã đồng bộ; tương đối terrain
+được lấy mẫu Cesium tại vị trí waypoint. Dữ liệu đã là ellipsoid được giữ nguyên nên chạy lại
+không cộng cao độ lần hai. MSL không được đoán sang ellipsoid: nếu gặp sẽ hủy toàn bộ transaction
+và yêu cầu dữ liệu geoid. Các enum cũ chỉ giữ để đọc dữ liệu lịch sử phục vụ chuyển đổi.
+API kiểm tra dữ liệu cũ trước khi chạy simulator. Adapter UA thực sau này phải chuẩn hóa cao độ
+về ellipsoid tại biên tích hợp, không đưa lựa chọn datum trở lại UI.
+
+Mỗi UAV có tối đa một tuyến được gắn (`Active`), hoặc chưa gắn tuyến nào.
+
+Chỉ tuyến Draft được chỉnh sửa. Nút `Gỡ tuyến khỏi UAV` đưa tuyến về Draft, UAV có thể chưa
+gắn tuyến nào. Sau khi sửa và lưu, chọn `Gắn tuyến cho UAV` rồi mới bắt đầu. Gắn tuyến khác
+tự đưa tuyến trước về Draft; tuyến Inactive cũ có nút `Chuyển về bản nháp`. Lưu thay đổi tăng
+phiên bản cho lần bay tiếp theo; nút Lưu chỉ sáng khi nội dung khác bản lưu. Nút `Xóa tuyến` gỡ tuyến khỏi danh sách lập kế hoạch,
+giữ dữ liệu tham chiếu của lịch sử và chuyến bay đang chạy. Sửa chuyến bay hiện tại dùng
+`Điều chỉnh tuyến trên GIS` từ Live Monitor.
+
+Trên GIS, lưu và gắn tuyến rồi chọn `Bắt đầu nhiệm vụ`; IOC chạy preflight trước khi
+xác nhận và kiểm tra lại ở backend lúc bắt đầu. Sau đó GIS hiển thị chuyến bay hiện tại,
+không tự chuyển sang camera.
+Start đối chiếu tuyến đang thiết lập với ID/phiên bản tuyến đã gắn; thay đổi gắn tuyến trong
+lúc preflight làm yêu cầu bắt đầu bị từ chối. Gỡ/gắn tuyến không đổi snapshot chuyến bay đang chạy.
+Live Monitor dành cho theo dõi camera và can thiệp chuyến bay
+bằng LAND/HOLD/RESUME/RTH theo quyền backend. Trang Thiết bị mở GIS khi UAV ở mặt đất,
+mở Live Monitor khi đang bay, giữ đúng UAV đã chọn. Simulator lấy tuyến `Active`, bay lần
+lượt qua waypoint rồi tự quay về Home Dock.
 
 ## Điểm thay thế khi có tài liệu UA
 

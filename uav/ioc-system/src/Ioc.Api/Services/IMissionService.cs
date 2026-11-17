@@ -11,6 +11,8 @@ public interface IMissionService
     MissionDefinition Create(SaveMissionDefinitionRequest request);
     MissionDefinition Update(Guid missionId, SaveMissionDefinitionRequest request);
     MissionDefinition SetActive(Guid missionId);
+    MissionDefinition UnsetActive(Guid missionId);
+    void Delete(Guid missionId);
 }
 
 public sealed class MissionValidationException : Exception

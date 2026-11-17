@@ -80,7 +80,7 @@ public sealed class MissionPreflightServiceTests
             Mission = new MissionDefinition(
                 Guid.NewGuid(), "Patrol", "UAV-01", "DOCK-01", MissionType.Patrol, 1,
                 MissionDefinitionStatus.Active,
-                [new MissionWaypoint(1, 20.992, 105.862, 60, AltitudeReference.RelativeToHome, 10, 0)],
+                [new MissionWaypoint(1, 20.992, 105.862, 60, AltitudeReference.Wgs84Ellipsoid, 10, 0)],
                 500, 300, now, now);
             Vehicle = new VehicleSummary(
                 "UAV-01", "UAV 01", "Q20N", "SN-01", "1.0", true,
@@ -193,6 +193,8 @@ public sealed class MissionPreflightServiceTests
         public MissionDefinition Create(SaveMissionDefinitionRequest request) => throw new NotSupportedException();
         public MissionDefinition Update(Guid missionId, SaveMissionDefinitionRequest request) => throw new NotSupportedException();
         public MissionDefinition SetActive(Guid missionId) => throw new NotSupportedException();
+        public MissionDefinition UnsetActive(Guid missionId) => throw new NotSupportedException();
+        public void Delete(Guid missionId) => throw new NotSupportedException();
     }
 
     private sealed class FakeGateway(

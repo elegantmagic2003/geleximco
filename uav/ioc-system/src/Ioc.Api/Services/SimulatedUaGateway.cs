@@ -154,14 +154,12 @@ public sealed partial class SimulatedUaGateway : BackgroundService, IUaGateway
 
         foreach (var telemetry in stateStore.GetVehicleTelemetry())
         {
-            var ellipsoidHeight = _docks.Values
-                .SingleOrDefault(dock => dock.Id.Equals(telemetry.HomeDockId, StringComparison.OrdinalIgnoreCase))
-                ?.EllipsoidHeightMeters;
+            if (telemetry.AltitudeReference != AltitudeReference.Wgs84Ellipsoid || !double.IsFinite(telemetry.AltitudeMeters))
+                throw new InvalidOperationException("Stored telemetry needs offline altitude normalization before startup.");
             _vehicleTelemetry[telemetry.VehicleId] = telemetry with
             {
-                EllipsoidHeightMeters = telemetry.EllipsoidHeightMeters ??
-                    ((ellipsoidHeight ?? 0) + telemetry.AltitudeMeters),
-                TerrainClearanceMeters = telemetry.TerrainClearanceMeters ?? telemetry.AltitudeMeters,
+                EllipsoidHeightMeters = telemetry.AltitudeMeters,
+                TerrainClearanceMeters = telemetry.TerrainElevationMeters is double ground ? telemetry.AltitudeMeters - ground : null,
                 VerticalSpeedMetersPerSecond = telemetry.VerticalSpeedMetersPerSecond ?? 0,
                 PitchDegrees = telemetry.PitchDegrees ?? 0,
                 RollDegrees = telemetry.RollDegrees ?? 0,
@@ -287,6 +285,8 @@ public sealed partial class SimulatedUaGateway : BackgroundService, IUaGateway
                     : 0;
                 var reset = telemetry with
                 {
+                    AltitudeMeters = homeHeight,
+                    AltitudeReference = AltitudeReference.Wgs84Ellipsoid,
                     EllipsoidHeightMeters = homeHeight,
                     TerrainElevationMeters = homeHeight,
                     TerrainClearanceMeters = 0
@@ -502,39 +502,39 @@ public sealed partial class SimulatedUaGateway : BackgroundService, IUaGateway
 
             lock (operation is MissionRunContext missionOperation ? missionOperation.Sync : operation)
             {
-            if (operation is MissionRunContext changed) changed.ControlVersion++;
-            if (commandType == "HOLD")
-            {
-                if (!operation.Pause())
-                    throw new InvalidOperationException($"Vehicle '{vehicleId}' is already paused.");
-                if (operation.ExecutionId is Guid executionId)
+                if (operation is MissionRunContext changed) changed.ControlVersion++;
+                if (commandType == "HOLD")
                 {
-                    _missionExecutions.UpdateProgress(executionId, MissionExecutionStatus.Paused);
+                    if (!operation.Pause())
+                        throw new InvalidOperationException($"Vehicle '{vehicleId}' is already paused.");
+                    if (operation.ExecutionId is Guid executionId)
+                    {
+                        _missionExecutions.UpdateProgress(executionId, MissionExecutionStatus.Paused);
+                    }
+                    UpdateVehicle(vehicleId, telemetry => telemetry with
+                    {
+                        FlightState = VehicleFlightState.Holding,
+                        GroundSpeedMetersPerSecond = 0,
+                        VerticalSpeedMetersPerSecond = 0
+                    });
                 }
-                UpdateVehicle(vehicleId, telemetry => telemetry with
+                else
                 {
-                    FlightState = VehicleFlightState.Holding,
-                    GroundSpeedMetersPerSecond = 0,
-                    VerticalSpeedMetersPerSecond = 0
-                });
-            }
-            else
-            {
-                if (operation.ResumeFlightState == VehicleFlightState.Returning)
-                    operation.ReplanReturnHome = true;
-                if (!operation.Resume())
-                    throw new InvalidOperationException($"Vehicle '{vehicleId}' is not paused.");
-                if (operation.ExecutionId is Guid executionId)
-                {
-                    _missionExecutions.UpdateProgress(executionId, operation.ResumeExecutionStatus);
+                    if (operation.ResumeFlightState == VehicleFlightState.Returning)
+                        operation.ReplanReturnHome = true;
+                    if (!operation.Resume())
+                        throw new InvalidOperationException($"Vehicle '{vehicleId}' is not paused.");
+                    if (operation.ExecutionId is Guid executionId)
+                    {
+                        _missionExecutions.UpdateProgress(executionId, operation.ResumeExecutionStatus);
+                    }
+                    UpdateVehicle(vehicleId, telemetry => telemetry with
+                    {
+                        FlightState = operation.ResumeFlightState,
+                        GroundSpeedMetersPerSecond = 0,
+                        VerticalSpeedMetersPerSecond = 0
+                    });
                 }
-                UpdateVehicle(vehicleId, telemetry => telemetry with
-                {
-                    FlightState = operation.ResumeFlightState,
-                    GroundSpeedMetersPerSecond = 0,
-                    VerticalSpeedMetersPerSecond = 0
-                });
-            }
 
             }
             command = UpdateCommand(
@@ -750,7 +750,7 @@ public sealed partial class SimulatedUaGateway : BackgroundService, IUaGateway
                     var plan = await PlanReturnHomeAsync(command.VehicleId, cancellationToken);
                     await AbortActiveMissionAsync(command.VehicleId, "Mission interrupted by validated RTH command.");
                     command = UpdateCommand(command, CommandStatus.Executing,
-                        $"RTH preflight passed. Following {(plan.IsDetour ? "detour" : "direct")} corridor at {plan.Legs[0].AltitudeMeters:F1} m relative to Home Dock.");
+                        $"RTH preflight passed. Following {(plan.IsDetour ? "detour" : "direct")} corridor at {plan.Legs[0].AltitudeMeters:F1} m WGS84 ellipsoid.");
                     await PublishCommandAsync(command, cancellationToken);
                     await ExecuteManualReturnHomeAsync(command.VehicleId, plan, cancellationToken);
                     break;
@@ -1013,6 +1013,9 @@ public sealed partial class SimulatedUaGateway : BackgroundService, IUaGateway
         CancellationToken cancellationToken,
         FlightOperationContext? operation = null)
     {
+        var groundHeight = await GroundHeightAtVehicleAsync(vehicleId, cancellationToken);
+        var takeoffAltitude = Math.Max(_preflightOptions.TakeoffAltitudeMeters, groundHeight + _preflightOptions.MinimumTerrainClearanceMeters);
+        if (!AltitudeDatum.IsValid(takeoffAltitude)) throw new InvalidOperationException("Takeoff exceeds the simulator absolute altitude envelope.");
         UpdateVehicle(vehicleId, telemetry => telemetry with
         {
             FlightState = VehicleFlightState.Armed,
@@ -1035,7 +1038,7 @@ public sealed partial class SimulatedUaGateway : BackgroundService, IUaGateway
         });
         await ChangeAltitudeAsync(
             vehicleId,
-            _preflightOptions.TakeoffAltitudeMeters,
+            takeoffAltitude,
             ClimbSpeedMetersPerSecond,
             VehicleFlightState.TakingOff,
             cancellationToken,
@@ -1044,7 +1047,7 @@ public sealed partial class SimulatedUaGateway : BackgroundService, IUaGateway
         UpdateVehicle(vehicleId, telemetry => telemetry with
         {
             FlightState = VehicleFlightState.Mission,
-            AltitudeMeters = _preflightOptions.TakeoffAltitudeMeters,
+            AltitudeMeters = takeoffAltitude,
             VerticalSpeedMetersPerSecond = 0,
             GroundSpeedMetersPerSecond = 0
         });
@@ -1062,6 +1065,10 @@ public sealed partial class SimulatedUaGateway : BackgroundService, IUaGateway
         CancellationToken cancellationToken,
         FlightOperationContext? operation = null)
     {
+        var start = GetTelemetry(vehicleId)!;
+        var home = GetDock(start.HomeDockId)!;
+        var atHome = HaversineMeters(start.Latitude, start.Longitude, home.Latitude, home.Longitude) < 1;
+        var homeHeight = await GroundHeightAtVehicleAsync(vehicleId, cancellationToken);
         UpdateVehicle(vehicleId, telemetry => telemetry with
         {
             FlightState = VehicleFlightState.Landing,
@@ -1069,7 +1076,7 @@ public sealed partial class SimulatedUaGateway : BackgroundService, IUaGateway
         });
         await ChangeAltitudeAsync(
             vehicleId,
-            0,
+            homeHeight,
             DescentSpeedMetersPerSecond,
             VehicleFlightState.Landing,
             cancellationToken,
@@ -1077,21 +1084,34 @@ public sealed partial class SimulatedUaGateway : BackgroundService, IUaGateway
 
         UpdateVehicle(vehicleId, telemetry => telemetry with
         {
-            FlightState = VehicleFlightState.Charging,
+            FlightState = atHome ? VehicleFlightState.Charging : VehicleFlightState.Standby,
             Armed = false,
             InAir = false,
-            AltitudeMeters = 0,
+            AltitudeMeters = homeHeight,
+            TerrainElevationMeters = homeHeight,
             VerticalSpeedMetersPerSecond = 0,
             GroundSpeedMetersPerSecond = 0
         });
         UpdateHomeDock(vehicleId, dock => dock with
         {
-            State = DockOperationalState.Charging,
+            State = atHome ? DockOperationalState.Charging : DockOperationalState.WaitingForReturn,
             DoorState = DockDoorState.Closed,
-            ChargingState = DockChargingState.Charging,
-            VehiclePositionState = DockVehiclePositionState.Aligned,
-            OccupiedVehicleId = vehicleId
+            ChargingState = atHome ? DockChargingState.Charging : DockChargingState.Idle,
+            VehiclePositionState = atHome ? DockVehiclePositionState.Aligned : DockVehiclePositionState.Empty,
+            OccupiedVehicleId = atHome ? vehicleId : null
         });
+    }
+
+    private async Task<double> GroundHeightAtVehicleAsync(string vehicleId, CancellationToken cancellationToken)
+    {
+        var telemetry = GetTelemetry(vehicleId)!;
+        var home = GetDock(telemetry.HomeDockId)!;
+        if (HaversineMeters(telemetry.Latitude, telemetry.Longitude, home.Latitude, home.Longitude) < 1)
+            return home.EllipsoidHeightMeters;
+        var samples = await _terrain.SampleAsync([new(telemetry.Latitude, telemetry.Longitude)], cancellationToken);
+        if (samples.Count != 1 || !double.IsFinite(samples[0].EllipsoidHeightMeters))
+            throw new InvalidOperationException("Current terrain altitude is unavailable; no vertical movement was started.");
+        return samples[0].EllipsoidHeightMeters;
     }
 
     private async Task<ReturnHomePlan> PlanReturnHomeAsync(string vehicleId, CancellationToken cancellationToken)
@@ -1218,41 +1238,14 @@ public sealed partial class SimulatedUaGateway : BackgroundService, IUaGateway
         }
     }
 
-    private async Task<double> ResolveTelemetryAltitudeAsync(
-        string vehicleId,
-        double latitude,
-        double longitude,
-        double altitudeMeters,
-        AltitudeReference altitudeReference,
-        CancellationToken cancellationToken)
+    private Task<double> ResolveTelemetryAltitudeAsync(
+        string vehicleId, double latitude, double longitude, double altitudeMeters,
+        AltitudeReference altitudeReference, CancellationToken cancellationToken)
     {
-        var telemetry = GetTelemetry(vehicleId)
-            ?? throw new KeyNotFoundException($"Telemetry for '{vehicleId}' was not found.");
-        var homeEllipsoidHeight = _docks.TryGetValue(telemetry.HomeDockId, out var dock)
-            ? dock.EllipsoidHeightMeters
-            : 0;
-        if (altitudeReference == AltitudeReference.RelativeToTerrain)
-        {
-            var homeDock = GetDock(telemetry.HomeDockId)
-                ?? throw new KeyNotFoundException($"Home Dock '{telemetry.HomeDockId}' was not found.");
-            var samples = await _terrain.SampleAsync(
-                [
-                    new GeoCoordinate(homeDock.Latitude, homeDock.Longitude),
-                    new GeoCoordinate(latitude, longitude)
-                ],
-                cancellationToken);
-            return Math.Max(0,
-                samples[1].EllipsoidHeightMeters + altitudeMeters -
-                homeEllipsoidHeight);
-        }
-
-        return altitudeReference switch
-        {
-            AltitudeReference.RelativeToHome => altitudeMeters,
-            AltitudeReference.MeanSeaLevel or AltitudeReference.Wgs84Ellipsoid =>
-                Math.Max(0, altitudeMeters - homeEllipsoidHeight),
-            _ => altitudeMeters
-        };
+        cancellationToken.ThrowIfCancellationRequested();
+        if (altitudeReference != AltitudeReference.Wgs84Ellipsoid || !AltitudeDatum.IsValid(altitudeMeters))
+            throw new InvalidOperationException("Waypoint altitude must be an absolute WGS84 ellipsoid height.");
+        return Task.FromResult(altitudeMeters);
     }
 
     private async Task DelaySimulatedAsync(
@@ -1298,14 +1291,21 @@ public sealed partial class SimulatedUaGateway : BackgroundService, IUaGateway
         var updated = _vehicleTelemetry.AddOrUpdate(
             vehicleId,
             _ => throw new KeyNotFoundException($"Vehicle '{vehicleId}' was not found."),
-            (_, current) => update(current) with { Timestamp = DateTimeOffset.UtcNow });
+            (_, current) =>
+            {
+                var next = update(current);
+                if (next.Latitude != current.Latitude || next.Longitude != current.Longitude)
+                    next = next with { TerrainElevationMeters = null, TerrainClearanceMeters = null };
+                return next with { Timestamp = DateTimeOffset.UtcNow };
+            });
         if (_docks.TryGetValue(updated.HomeDockId, out var homeDock))
         {
             updated = updated with
             {
-                AltitudeReference = AltitudeReference.RelativeToHome,
-                EllipsoidHeightMeters = homeDock.EllipsoidHeightMeters + updated.AltitudeMeters,
-                TerrainClearanceMeters = updated.AltitudeMeters
+                AltitudeReference = AltitudeReference.Wgs84Ellipsoid,
+                EllipsoidHeightMeters = updated.AltitudeMeters,
+                AmslAltitudeMeters = null,
+                TerrainClearanceMeters = updated.TerrainElevationMeters is double ground ? updated.AltitudeMeters - ground : null
             };
             _vehicleTelemetry[vehicleId] = updated;
         }

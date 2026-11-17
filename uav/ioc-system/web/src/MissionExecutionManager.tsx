@@ -150,7 +150,7 @@ export default function MissionExecutionManager({ vehicles }: { vehicles: Vehicl
                 <div><dt>Vehicle</dt><dd>{selected.vehicleId}</dd></div>
                 <div><dt>Home Dock</dt><dd>{selected.homeDockId}</dd></div>
                 <div><dt>Status</dt><dd>{selected.status}</dd></div>
-                <div><dt>Waypoint</dt><dd>{selected.currentWaypointSequence ?? "--"} / {selected.waypointSnapshot.length}</dd></div>
+                <div><dt>Waypoint</dt><dd>{selected.currentWaypointSequence ?? "--"} / {selected.livePlan?.waypoints.length ?? selected.waypointSnapshot.length}</dd></div>
                 <div><dt>Created</dt><dd>{formatTime(selected.createdAt)}</dd></div>
                 <div><dt>Started</dt><dd>{formatTime(selected.startedAt)}</dd></div>
                 <div><dt>Completed</dt><dd>{formatTime(selected.completedAt)}</dd></div>

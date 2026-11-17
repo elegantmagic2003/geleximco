@@ -98,6 +98,11 @@ export async function getMissions(vehicleId?: string): Promise<MissionDefinition
   return readJson(await fetch(`/api/missions${query}`));
 }
 
+export async function deleteMission(id: string): Promise<void> {
+  const response = await fetch(`/api/missions/${encodeURIComponent(id)}`, { method: "DELETE" });
+  if (!response.ok) await readJson(response);
+}
+
 export async function getMissionExecution(id: string): Promise<MissionExecution> {
   return readJson(await fetch(`/api/mission-executions/${encodeURIComponent(id)}`));
 }
@@ -140,6 +145,12 @@ export async function setActiveMission(missionId: string): Promise<MissionDefini
   }));
 }
 
+export async function unsetActiveMission(missionId: string): Promise<MissionDefinition> {
+  return readJson(await fetch(`/api/missions/${encodeURIComponent(missionId)}/unset-active`, {
+    method: "POST",
+  }));
+}
+
 export async function getActiveMission(vehicleId: string): Promise<MissionDefinition | null> {
   const response = await fetch(`/api/vehicles/${encodeURIComponent(vehicleId)}/active-mission`);
   if (response.status === 204) return null;
@@ -162,11 +173,12 @@ export async function getActiveMissionExecution(vehicleId: string): Promise<Miss
 export async function startMission(
   vehicleId: string,
   idempotencyKey: string,
+  mission?: Pick<MissionDefinition, "id" | "version">,
 ): Promise<StartMissionResult> {
   return readJson(await fetch(`/api/vehicles/${encodeURIComponent(vehicleId)}/missions/start`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ idempotencyKey }),
+    body: JSON.stringify({ idempotencyKey, missionDefinitionId: mission?.id, missionDefinitionVersion: mission?.version }),
   }));
 }
 

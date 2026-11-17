@@ -20,18 +20,18 @@ public sealed class ReturnHomeRoutePlanner(
     public async Task<ReturnHomePlan> PlanAsync(
         VehicleTelemetry telemetry, DockSummary home, CancellationToken cancellationToken)
     {
-        if (telemetry.HomeDockId != home.Id || telemetry.AltitudeReference != AltitudeReference.RelativeToHome ||
+        if (telemetry.HomeDockId != home.Id || telemetry.AltitudeReference != AltitudeReference.Wgs84Ellipsoid ||
             !double.IsFinite(telemetry.AltitudeMeters) ||
             (DateTimeOffset.UtcNow - telemetry.Timestamp).TotalSeconds > _options.MaximumTelemetryAgeSeconds)
-            throw new InvalidOperationException("RTH needs current telemetry in the Home Dock altitude reference. UAV remains holding.");
+            throw new InvalidOperationException("RTH needs current WGS84 ellipsoid telemetry. UAV remains holding.");
 
         var start = new GeoCoordinate(telemetry.Latitude, telemetry.Longitude);
         var end = new GeoCoordinate(home.Latitude, home.Longitude);
         if (!ValidCoordinate(start) || !ValidCoordinate(end) || !double.IsFinite(home.EllipsoidHeightMeters))
             throw new InvalidOperationException("RTH coordinates or Home Dock height are invalid. UAV remains holding.");
-        var initialHeight = home.EllipsoidHeightMeters + telemetry.AltitudeMeters;
-        var minimumHeight = home.EllipsoidHeightMeters + Math.Max(telemetry.AltitudeMeters, _options.ReturnToHomeAltitudeMeters);
-        if (_options.MaximumReturnHomeAltitudeMeters <= 0 || _options.ObstacleSampleSpacingMeters <= 0)
+        var initialHeight = telemetry.AltitudeMeters;
+        var minimumHeight = Math.Max(telemetry.AltitudeMeters, _options.ReturnToHomeAltitudeMeters);
+        if (!AltitudeDatum.IsValid(_options.MaximumReturnHomeAltitudeMeters) || _options.ObstacleSampleSpacingMeters <= 0)
             throw new InvalidOperationException("RTH planning limits are invalid. UAV remains holding.");
 
         foreach (var nodes in CandidatePaths(start, end))
@@ -48,19 +48,19 @@ public sealed class ReturnHomeRoutePlanner(
             {
                 height = Math.Max(height, elevations[index].EllipsoidHeightMeters + _options.MinimumTerrainClearanceMeters);
                 if (profile.Samples[index].ObstacleIds.Count == 0) continue;
-                var roof = elevations[index].EllipsoidHeightMeters + profile.Samples[index].MaximumHeightAboveGroundMeters;
+                var roof = profile.Samples[index].MaximumEllipsoidHeightMeters!.Value;
                 height = Math.Max(height, roof + _options.MinimumObstacleClearanceMeters);
                 if (index == 0) startSafeHeight = Math.Max(startSafeHeight, roof + _options.MinimumObstacleClearanceMeters);
             }
             // Climb in place before translating; do not plan a climb through a mapped roof.
             if (initialHeight + 0.01 < startSafeHeight)
                 throw new InvalidOperationException("RTH cannot validate the initial climb corridor. UAV remains holding.");
-            var homeSurface = elevations[^1].EllipsoidHeightMeters + profile.Samples[^1].MaximumHeightAboveGroundMeters;
+            var homeSurface = profile.Samples[^1].MaximumEllipsoidHeightMeters!.Value;
             if (homeSurface > home.EllipsoidHeightMeters + 1)
                 throw new InvalidOperationException("RTH landing column is obstructed or Home Dock height is inconsistent. UAV remains holding.");
-            if (height > home.EllipsoidHeightMeters + _options.MaximumReturnHomeAltitudeMeters) continue;
+            if (height > _options.MaximumReturnHomeAltitudeMeters) continue;
             return new ReturnHomePlan(nodes.Skip(1).Select(position => new ReturnHomeLeg(
-                position.Latitude, position.Longitude, height - home.EllipsoidHeightMeters)).ToArray(), nodes.Count > 2);
+                position.Latitude, position.Longitude, height)).ToArray(), nodes.Count > 2);
         }
         throw new InvalidOperationException("No RTH corridor passed terrain/building preflight within the configured altitude and detour limits. UAV remains holding.");
     }

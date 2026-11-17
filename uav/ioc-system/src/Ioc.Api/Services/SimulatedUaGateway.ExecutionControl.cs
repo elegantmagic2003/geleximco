@@ -89,6 +89,8 @@ public sealed partial class SimulatedUaGateway
                 _missionExecutions.SaveLivePlan(executionId, request.ExpectedRevision, candidate,
                     wasPaused || candidate.Phase == "AwaitingInstructions" ? MissionExecutionStatus.Paused : MissionExecutionStatus.Executing);
                 context.Plan = candidate;
+                UpdateVehicle(execution.VehicleId, t => t with {
+                    CurrentWaypointSequence = candidate.Waypoints.FirstOrDefault(p => p.Id == candidate.CurrentWaypointId)?.Sequence });
                 context.IsEditing = false;
                 if (!wasPaused && candidate.Phase != "AwaitingInstructions")
                 {

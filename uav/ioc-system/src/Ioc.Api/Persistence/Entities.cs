@@ -65,7 +65,7 @@ public sealed class MissionWaypointEntity
     public int Sequence { get; set; }
     public required Point Location { get; set; }
     public double AltitudeMeters { get; set; }
-    public AltitudeReference AltitudeReference { get; set; }
+    public AltitudeReference AltitudeReference { get; set; } = AltitudeReference.Wgs84Ellipsoid;
     public double SpeedMetersPerSecond { get; set; }
     public int HoldSeconds { get; set; }
 }
@@ -100,7 +100,7 @@ public sealed class MissionExecutionWaypointEntity
     public int Sequence { get; set; }
     public required Point Location { get; set; }
     public double AltitudeMeters { get; set; }
-    public AltitudeReference AltitudeReference { get; set; }
+    public AltitudeReference AltitudeReference { get; set; } = AltitudeReference.Wgs84Ellipsoid;
     public double SpeedMetersPerSecond { get; set; }
     public int HoldSeconds { get; set; }
 }

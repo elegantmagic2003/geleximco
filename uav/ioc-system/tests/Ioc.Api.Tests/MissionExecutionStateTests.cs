@@ -12,7 +12,7 @@ public sealed class MissionExecutionStateTests
         var definition = new MissionDefinition(
             Guid.NewGuid(), "Route", "UAV-01", "DOCK-01", MissionType.Patrol, 1,
             MissionDefinitionStatus.Active,
-            [new MissionWaypoint(1, 20.99, 105.86, 60, AltitudeReference.RelativeToHome, 10, 0)],
+            [new MissionWaypoint(1, 20.99, 105.86, 60, AltitudeReference.Wgs84Ellipsoid, 10, 0)],
             500, 60, now, now);
         var service = new InMemoryMissionExecutionService();
         var execution = service.Create(definition);
@@ -37,7 +37,7 @@ public sealed class MissionExecutionStateTests
         var definition = new MissionDefinition(
             Guid.NewGuid(), "Route", "UAV-01", "DOCK-01", MissionType.Patrol, 1,
             MissionDefinitionStatus.Active,
-            [new MissionWaypoint(1, 20.99, 105.86, 60, AltitudeReference.RelativeToHome, 10, 0)],
+            [new MissionWaypoint(1, 20.99, 105.86, 60, AltitudeReference.Wgs84Ellipsoid, 10, 0)],
             500, 60, now, now);
         var service = new InMemoryMissionExecutionService();
         var first = service.Create(definition);

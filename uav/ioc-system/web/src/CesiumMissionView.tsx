@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
   CameraEventType,
-  Cartographic,
   Cartesian2,
   Cartesian3,
   Color,
@@ -15,14 +14,12 @@ import {
   KeyboardEventModifier,
   Math as CesiumMath,
   OpenStreetMapImageryProvider,
-  sampleTerrainMostDetailed,
   Terrain,
   VerticalOrigin,
   Viewer,
 } from "cesium";
 import "cesium/Build/Cesium/Widgets/widgets.css";
 import type {
-  AltitudeReference,
   DockSummary,
   MissionWaypointInput,
   TrafficAlert,
@@ -41,37 +38,8 @@ interface CesiumMissionViewProps {
   visibleLayers: { vehicles: boolean; docks: boolean; alerts: boolean };
 }
 
-function absoluteHeight(
-  altitudeMeters: number,
-  reference: AltitudeReference,
-  homeEllipsoidHeightMeters: number,
-  terrainEllipsoidHeightMeters = homeEllipsoidHeightMeters,
-) {
-  if (reference === "RelativeToHome") return homeEllipsoidHeightMeters + altitudeMeters;
-  if (reference === "RelativeToTerrain") return terrainEllipsoidHeightMeters + altitudeMeters;
-  return altitudeMeters;
-}
-
-function vehicleDisplayPosition(
-  telemetry: VehicleTelemetry,
-  homeEllipsoidHeightMeters: number,
-) {
-  if (telemetry.altitudeReference === "Wgs84Ellipsoid" && telemetry.ellipsoidHeightMeters !== undefined) {
-    return { height: telemetry.ellipsoidHeightMeters, heightReference: HeightReference.NONE };
-  }
-  if (telemetry.altitudeReference === "RelativeToTerrain") {
-    if (telemetry.terrainElevationMeters !== undefined) {
-      return {
-        height: telemetry.terrainElevationMeters + telemetry.altitudeMeters,
-        heightReference: HeightReference.NONE,
-      };
-    }
-    return { height: telemetry.altitudeMeters, heightReference: HeightReference.RELATIVE_TO_TERRAIN };
-  }
-  return {
-    height: absoluteHeight(telemetry.altitudeMeters, telemetry.altitudeReference, homeEllipsoidHeightMeters),
-    heightReference: HeightReference.NONE,
-  };
+function vehicleDisplayPosition(telemetry: VehicleTelemetry) {
+  return { height: telemetry.altitudeMeters, heightReference: HeightReference.NONE };
 }
 
 function severityColor(severity: TrafficAlert["severity"]) {
@@ -252,8 +220,7 @@ export default function CesiumMissionView({
         const telemetry = sceneData.vehicleTelemetry[vehicle.id];
         const entity = viewer.entities.getById(`vehicle-${vehicle.id}`);
         if (!telemetry || !entity) return;
-        const vehicleHomeDock = sceneData.docks.find((dock) => dock.id === vehicle.homeDockId);
-        const position = vehicleDisplayPosition(telemetry, vehicleHomeDock?.ellipsoidHeightMeters ?? 0);
+        const position = vehicleDisplayPosition(telemetry);
 
         entity.position = new ConstantPositionProperty(Cartesian3.fromDegrees(
           telemetry.longitude,
@@ -296,7 +263,7 @@ export default function CesiumMissionView({
         position: Cartesian3.fromDegrees(dock.longitude, dock.latitude, dock.ellipsoidHeightMeters),
         point: {
           color: dock.online ? Color.fromCssColorString("#42d9cb") : Color.fromCssColorString("#6d7f86"),
-          heightReference: HeightReference.CLAMP_TO_GROUND,
+          heightReference: HeightReference.NONE,
           outlineColor: Color.fromCssColorString("#071118"),
           outlineWidth: 2,
           pixelSize: dock.id === homeDock?.id ? 14 : 10,
@@ -305,7 +272,7 @@ export default function CesiumMissionView({
           backgroundColor: Color.fromCssColorString("#071118").withAlpha(0.78),
           fillColor: Color.WHITE,
           font: "12px sans-serif",
-          heightReference: HeightReference.CLAMP_TO_GROUND,
+          heightReference: HeightReference.NONE,
           pixelOffset: new Cartesian2(0, -20),
           showBackground: true,
           text: dock.id === homeDock?.id ? `${dock.id} · HOME` : dock.id,
@@ -324,8 +291,7 @@ export default function CesiumMissionView({
     vehicles.forEach((vehicle) => {
       const telemetry = vehicleTelemetry[vehicle.id];
       if (!telemetry) return;
-      const vehicleHomeDock = docks.find((dock) => dock.id === vehicle.homeDockId);
-      const position = vehicleDisplayPosition(telemetry, vehicleHomeDock?.ellipsoidHeightMeters ?? 0);
+      const position = vehicleDisplayPosition(telemetry);
       viewer.entities.add({
         id: `vehicle-${vehicle.id}`,
         name: vehicle.id,
@@ -393,28 +359,10 @@ export default function CesiumMissionView({
     removeEntitiesByPrefix(viewer, "waypoint-");
     if (!homeDock || waypoints.length === 0) return;
 
-    const addMissionGeometry = async () => {
+    const addMissionGeometry = () => {
       const homeEllipsoidHeight = homeDock.ellipsoidHeightMeters;
-      let sampledTerrain = waypoints.map(() => homeEllipsoidHeight);
-      if (waypoints.some((waypoint) => waypoint.altitudeReference === "RelativeToTerrain")) {
-        try {
-          const samples = await sampleTerrainMostDetailed(
-            viewer.terrainProvider,
-            waypoints.map((waypoint) => Cartographic.fromDegrees(waypoint.longitude, waypoint.latitude)),
-          );
-          sampledTerrain = samples.map((sample) => sample.height ?? homeEllipsoidHeight);
-        } catch (error) {
-          console.warn("Waypoint terrain heights could not be sampled; using Home Dock height.", error);
-        }
-      }
       if (cancelled || viewer.isDestroyed()) return;
-
-      const waypointHeights = waypoints.map((waypoint, index) => absoluteHeight(
-        waypoint.altitudeMeters,
-        waypoint.altitudeReference,
-        homeEllipsoidHeight,
-        sampledTerrain[index],
-      ));
+      const waypointHeights = waypoints.map(waypoint => waypoint.altitudeMeters);
       const homePosition = Cartesian3.fromDegrees(homeDock.longitude, homeDock.latitude, homeEllipsoidHeight);
       viewer.entities.add({
         id: "mission-route-3d",
@@ -449,7 +397,7 @@ export default function CesiumMissionView({
             font: "12px sans-serif",
             heightReference: HeightReference.NONE,
             pixelOffset: new Cartesian2(0, -18),
-            text: `WP ${index + 1} · ${waypoint.altitudeMeters} m ${waypoint.altitudeReference.toUpperCase()}`,
+            text: `WP ${index + 1} · ${waypoint.altitudeMeters} m ELLIPSOID`,
             verticalOrigin: VerticalOrigin.BOTTOM,
           },
         });

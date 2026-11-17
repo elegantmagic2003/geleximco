@@ -8,7 +8,9 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using System.Net;
 
-var builder = WebApplication.CreateBuilder(args);
+var synchronizeDockTerrain = args.Contains("--sync-dock-terrain", StringComparer.Ordinal);
+var normalizeAltitudes = args.Contains("--normalize-altitudes", StringComparer.Ordinal);
+var builder = WebApplication.CreateBuilder(args.Where(argument => argument != "--sync-dock-terrain" && argument != "--normalize-altitudes").ToArray());
 
 builder.Services.ConfigureHttpJsonOptions(options =>
 {
@@ -31,6 +33,9 @@ builder.Services.AddMemoryCache();
 
 var databaseConnectionString = builder.Configuration.GetConnectionString("IocDatabase")
     ?? throw new InvalidOperationException("Connection string 'IocDatabase' is required.");
+if (synchronizeDockTerrain || normalizeAltitudes)
+    databaseConnectionString = new Npgsql.NpgsqlConnectionStringBuilder(databaseConnectionString)
+    { ApplicationName = $"ioc-terrain-sync-{Environment.ProcessId}" }.ConnectionString;
 builder.Services.AddPooledDbContextFactory<IocDbContext>(options =>
     options.UseNpgsql(
         databaseConnectionString,
@@ -42,6 +47,8 @@ builder.Services.AddSingleton<ISimulatorStateStore, DatabaseSimulatorStateStore>
 builder.Services.AddSingleton<SimulatedUaGateway>();
 builder.Services.AddTransient<IReturnHomeRoutePlanner, ReturnHomeRoutePlanner>();
 builder.Services.AddTransient<IExecutionRoutePreflight, ExecutionRoutePreflight>();
+builder.Services.AddTransient<DockTerrainSynchronizer>();
+builder.Services.AddTransient<AltitudeDatumNormalizer>();
 builder.Services.AddSingleton<IUaGateway>(provider => provider.GetRequiredService<SimulatedUaGateway>());
 builder.Services.AddHostedService(provider => provider.GetRequiredService<SimulatedUaGateway>());
 builder.Services.AddSingleton<IMissionService, DatabaseMissionService>();
@@ -75,7 +82,25 @@ builder.Services.AddHttpClient<IObstacleDataProvider, OsmBuildingObstacleProvide
 
 var app = builder.Build();
 
+if (synchronizeDockTerrain || normalizeAltitudes)
+{
+    await using (var db = await app.Services.GetRequiredService<IDbContextFactory<IocDbContext>>().CreateDbContextAsync())
+        await db.Database.MigrateAsync();
+    if (normalizeAltitudes)
+    {
+        var normalized = await app.Services.GetRequiredService<AltitudeDatumNormalizer>().NormalizeAsync(CancellationToken.None);
+        Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(normalized));
+        return;
+    }
+    var report = await app.Services.GetRequiredService<DockTerrainSynchronizer>().SynchronizeAsync(CancellationToken.None);
+    foreach (var dock in report)
+        Console.WriteLine($"{dock.DockId}: {dock.PreviousHeightMeters:F3} -> {dock.TerrainEllipsoidHeightMeters:F3} m WGS84 ellipsoid");
+    return;
+}
+
 await DatabaseInitializer.InitializeAsync(app.Services);
+await using (var db = await app.Services.GetRequiredService<IDbContextFactory<IocDbContext>>().CreateDbContextAsync())
+    await AltitudeDatumNormalizer.RequireCanonicalAsync(db, CancellationToken.None);
 
 app.UseExceptionHandler();
 app.UseCors();

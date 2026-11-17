@@ -43,7 +43,7 @@ public static class MissionExecutionEndpoints
     {
         var result = await missionStarts.StartAsync(
             vehicleId,
-            request.IdempotencyKey,
+            request,
             cancellationToken);
         return Results.Accepted(
             $"/api/mission-executions/{result.Execution.Id}",

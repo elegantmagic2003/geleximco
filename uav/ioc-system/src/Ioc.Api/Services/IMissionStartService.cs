@@ -6,6 +6,6 @@ public interface IMissionStartService
 {
     Task<StartMissionResult> StartAsync(
         string vehicleId,
-        string? idempotencyKey,
+        StartMissionRequest request,
         CancellationToken cancellationToken = default);
 }

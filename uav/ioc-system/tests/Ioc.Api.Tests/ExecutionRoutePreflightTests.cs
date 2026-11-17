@@ -55,16 +55,16 @@ public sealed class ExecutionRoutePreflightTests
     }
 
     [Fact]
-    public async Task Terrain_relative_changes_cannot_exceed_home_altitude_limit()
+    public async Task Alternate_altitude_datums_are_not_accepted_for_live_changes()
     {
         var point = Point(0, 0.002) with { AltitudeReference = AltitudeReference.RelativeToTerrain, AltitudeMeters = 500 };
-        await Assert.ThrowsAsync<InvalidOperationException>(() => Service(new Terrain(200), new Buildings(_ => 0), new ReturnPlanner())
+        await Assert.ThrowsAsync<ArgumentException>(() => Service(new Terrain(200), new Buildings(_ => 0), new ReturnPlanner())
             .CheckAsync(Telemetry, ReturnHomeRoutePlannerTests.Home, Plan(point), default));
     }
 
     internal static VehicleTelemetry Telemetry => ReturnHomeRoutePlannerTests.Telemetry with { RemainingFlightTimeSeconds = 1080 };
     internal static MissionWaypoint Point(double latitude, double longitude, int hold = 0) =>
-        new(1, latitude, longitude, 80, AltitudeReference.RelativeToHome, 10, hold, Guid.NewGuid());
+        new(1, latitude, longitude, 180, AltitudeReference.Wgs84Ellipsoid, 10, hold, Guid.NewGuid());
     internal static ExecutionRouteState Plan(params MissionWaypoint[] points) => new(1, points, [], null, "Navigating", 0, []);
     private static ExecutionRoutePreflight Service(ITerrainElevationProvider terrain, IObstacleDataProvider buildings, IReturnHomeRoutePlanner returning) =>
         new(terrain, buildings, returning, Options.Create(new PreflightOptions()));
@@ -89,7 +89,7 @@ public sealed class ExecutionRoutePreflightTests
         {
             Called = true; Start = telemetry;
             if (reject) throw new InvalidOperationException("Return corridor blocked");
-            return Task.FromResult(new ReturnHomePlan([new(home.Latitude, home.Longitude, 80)], false));
+            return Task.FromResult(new ReturnHomePlan([new(home.Latitude, home.Longitude, 180)], false));
         }
     }
 }

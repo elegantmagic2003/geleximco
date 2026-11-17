@@ -16,6 +16,7 @@ public sealed class InMemoryMissionService : IMissionService
 
     public IReadOnlyCollection<MissionDefinition> GetMissions(string? vehicleId = null) =>
         _missions.Values
+            .Where(mission => mission.Status != MissionDefinitionStatus.Deleted)
             .Where(mission => vehicleId is null || mission.VehicleId.Equals(vehicleId, StringComparison.OrdinalIgnoreCase))
             .OrderByDescending(mission => mission.UpdatedAt)
             .ToArray();
@@ -74,14 +75,14 @@ public sealed class InMemoryMissionService : IMissionService
                 errors.Add($"Waypoint {displayIndex} has invalid coordinates.");
             }
 
-            if (waypoint.AltitudeMeters is < 10 or > 500)
+            if (!AltitudeDatum.IsValid(waypoint.AltitudeMeters))
             {
-                errors.Add($"Waypoint {displayIndex} altitude must be between 10 and 500 meters in the simulator.");
+                errors.Add($"Waypoint {displayIndex} requires a finite WGS84 ellipsoid height between -1000 and 500 m.");
             }
 
-            if (waypoint.AltitudeReference is AltitudeReference.Wgs84Ellipsoid)
+            if (waypoint.AltitudeReference != AltitudeReference.Wgs84Ellipsoid)
             {
-                errors.Add($"Waypoint {displayIndex} must use MSL, relative-to-home, or terrain-relative altitude.");
+                errors.Add($"Waypoint {displayIndex} must use the system WGS84 ellipsoid datum.");
             }
 
             if (waypoint.SpeedMetersPerSecond is < 1 or > 30)
@@ -144,7 +145,7 @@ public sealed class InMemoryMissionService : IMissionService
 
         if (current.Status != MissionDefinitionStatus.Draft)
         {
-            throw new InvalidOperationException("Only draft missions can be edited.");
+            throw new InvalidOperationException("Only draft routes can be edited. Unset the route before editing.");
         }
 
         var validation = Validate(request);
@@ -172,6 +173,8 @@ public sealed class InMemoryMissionService : IMissionService
         {
             throw new KeyNotFoundException($"Mission '{missionId}' was not found.");
         }
+        if (current.Status == MissionDefinitionStatus.Deleted)
+            throw new InvalidOperationException("Deleted routes cannot be activated.");
 
         var request = new SaveMissionDefinitionRequest(
             current.Name,
@@ -193,7 +196,7 @@ public sealed class InMemoryMissionService : IMissionService
         {
             _missions[mission.Id] = mission with
             {
-                Status = MissionDefinitionStatus.Inactive,
+                Status = MissionDefinitionStatus.Draft,
                 UpdatedAt = DateTimeOffset.UtcNow
             };
         }
@@ -205,6 +208,25 @@ public sealed class InMemoryMissionService : IMissionService
         };
         _missions[missionId] = active;
         return active;
+    }
+
+    public void Delete(Guid missionId)
+    {
+        if (!_missions.TryGetValue(missionId, out var current))
+            throw new KeyNotFoundException($"Mission '{missionId}' was not found.");
+        _missions[missionId] = current with { Status = MissionDefinitionStatus.Deleted, UpdatedAt = DateTimeOffset.UtcNow };
+    }
+
+    public MissionDefinition UnsetActive(Guid missionId)
+    {
+        if (!_missions.TryGetValue(missionId, out var current))
+            throw new KeyNotFoundException($"Mission '{missionId}' was not found.");
+        if (current.Status == MissionDefinitionStatus.Deleted)
+            throw new InvalidOperationException("Deleted routes cannot be unset.");
+        if (current.Status == MissionDefinitionStatus.Draft) return current;
+        var draft = current with { Status = MissionDefinitionStatus.Draft, UpdatedAt = DateTimeOffset.UtcNow };
+        _missions[missionId] = draft;
+        return draft;
     }
 
     private static IReadOnlyList<MissionWaypoint> ToWaypoints(IReadOnlyList<MissionWaypointInput> waypoints) =>

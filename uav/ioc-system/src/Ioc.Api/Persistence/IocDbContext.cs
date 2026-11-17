@@ -99,7 +99,8 @@ public sealed class IocDbContext(DbContextOptions<IocDbContext> options) : DbCon
             entity.ToTable("mission_waypoints");
             entity.HasKey(item => item.Id);
             entity.Property(item => item.Location).HasColumnType("geography (point, 4326)");
-            entity.Property(item => item.AltitudeReference).HasConversion<string>().HasMaxLength(32);
+            entity.Property(item => item.AltitudeReference).HasConversion<string>().HasMaxLength(32)
+                .HasDefaultValue(AltitudeReference.Wgs84Ellipsoid).HasSentinel(AltitudeReference.Wgs84Ellipsoid);
             entity.HasIndex(item => new { item.MissionDefinitionId, item.Sequence }).IsUnique();
             entity.HasIndex(item => item.Location).HasMethod("gist");
         });
@@ -131,7 +132,8 @@ public sealed class IocDbContext(DbContextOptions<IocDbContext> options) : DbCon
             entity.ToTable("mission_execution_waypoints");
             entity.HasKey(item => item.Id);
             entity.Property(item => item.Location).HasColumnType("geography (point, 4326)");
-            entity.Property(item => item.AltitudeReference).HasConversion<string>().HasMaxLength(32);
+            entity.Property(item => item.AltitudeReference).HasConversion<string>().HasMaxLength(32)
+                .HasDefaultValue(AltitudeReference.Wgs84Ellipsoid).HasSentinel(AltitudeReference.Wgs84Ellipsoid);
             entity.HasIndex(item => new { item.MissionExecutionId, item.Sequence }).IsUnique();
             entity.HasIndex(item => item.Location).HasMethod("gist");
         });

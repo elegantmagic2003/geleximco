@@ -17,7 +17,7 @@ public sealed class ReturnHomeCommandTests
         using var fixture = new Fixture(new Planner((_, _) => ready.Task), 20, onGround: true);
         var now = DateTimeOffset.UtcNow;
         var mission = new MissionDefinition(Guid.NewGuid(), "Patrol", "UAV", "HOME", MissionType.Patrol, 1,
-            MissionDefinitionStatus.Active, [new(1, 0, 0.01, 80, AltitudeReference.RelativeToHome, 5, 0)],
+            MissionDefinitionStatus.Active, [new(1, 0, 0.01, 180, AltitudeReference.Wgs84Ellipsoid, 5, 0)],
             1000, 200, now, now);
         var execution = fixture.Executions.Create(mission);
         await fixture.Gateway.StartMissionAsync(mission, execution.Id, "mission", default);
@@ -46,13 +46,13 @@ public sealed class ReturnHomeCommandTests
         Assert.Empty(fixture.Gateway.GetAvailableCommands("UAV"));
         Assert.All(fixture.Store.History, t => Assert.Equal(0, t.Longitude));
         ready.SetResult(new ReturnHomePlan([
-            new(0.0005, 0, 135), new(0.0005, 0.004, 135), new(0, 0.004, 135)], true));
+            new(0.0005, 0, 235), new(0.0005, 0.004, 235), new(0, 0.004, 235)], true));
         await WaitFor(() => fixture.Store.Commands.Values.Any(c => c.Status == CommandStatus.Completed));
-        Assert.Contains(fixture.Store.History, t => t.AltitudeMeters == 135 && t.Longitude == 0 && t.Latitude == 0);
+        Assert.Contains(fixture.Store.History, t => t.AltitudeMeters == 235 && t.Longitude == 0 && t.Latitude == 0);
         Assert.Contains(fixture.Store.History, t => t.Latitude == 0.0005 && t.Longitude == 0);
         Assert.Contains(fixture.Store.History, t => t.Latitude == 0.0005 && t.Longitude == 0.004);
         Assert.Equal(0.004, fixture.Gateway.GetTelemetry("UAV")!.Longitude);
-        Assert.Equal(0, fixture.Gateway.GetTelemetry("UAV")!.AltitudeMeters);
+        Assert.Equal(100, fixture.Gateway.GetTelemetry("UAV")!.AltitudeMeters);
     }
 
     [Fact]
@@ -65,7 +65,7 @@ public sealed class ReturnHomeCommandTests
         var telemetry = fixture.Gateway.GetTelemetry("UAV")!;
         Assert.Equal(VehicleFlightState.Holding, telemetry.FlightState);
         Assert.Equal(0, telemetry.Longitude);
-        Assert.Equal(80, telemetry.AltitudeMeters);
+        Assert.Equal(180, telemetry.AltitudeMeters);
         Assert.Contains(fixture.Gateway.GetAvailableCommands("UAV"), c => c.Type == "RTH");
     }
 
@@ -74,7 +74,7 @@ public sealed class ReturnHomeCommandTests
     {
         var calls = 0;
         var planner = new Planner((_, _) => ++calls == 1
-            ? Task.FromResult(new ReturnHomePlan([new(0, 0.004, 80)], false))
+            ? Task.FromResult(new ReturnHomePlan([new(0, 0.004, 180)], false))
             : Task.FromException<ReturnHomePlan>(new InvalidOperationException("New obstacle after HOLD")));
         using var fixture = new Fixture(planner);
         await fixture.Gateway.SendCommandAsync("UAV", "RTH", "rth", default);
@@ -124,7 +124,8 @@ public sealed class ReturnHomeCommandTests
     private sealed class UnusedTerrain : ITerrainElevationProvider
     {
         public Task<IReadOnlyList<TerrainElevationSample>> SampleAsync(IReadOnlyList<GeoCoordinate> positions,
-            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+            CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<TerrainElevationSample>>(
+                positions.Select(p => new TerrainElevationSample(p.Latitude, p.Longitude, 100)).ToArray());
     }
 
     internal sealed class Store(bool onGround) : IVehicleCommandStore, ISimulatorStateStore
@@ -139,7 +140,7 @@ public sealed class ReturnHomeCommandTests
         public IReadOnlyCollection<SimulatorVehicleRegistration> GetVehicles() => [new("UAV", "UAV", "Q", "SN", "1", "HOME", true)];
         public IReadOnlyCollection<SimulatorDockRegistration> GetDocks() => [new("HOME", "Home", "Dock", "SN", "1", "UAV", 0, 0.004, 100, true)];
         public IReadOnlyCollection<VehicleTelemetry> GetVehicleTelemetry() => [onGround
-            ? ReturnHomeRoutePlannerTests.Telemetry with { FlightState = VehicleFlightState.Docked, AltitudeMeters = 0, InAir = false }
+            ? ReturnHomeRoutePlannerTests.Telemetry with { FlightState = VehicleFlightState.Docked, AltitudeMeters = 100, InAir = false }
             : ReturnHomeRoutePlannerTests.Telemetry];
         public IReadOnlyCollection<DockTelemetry> GetDockTelemetry() => [new()
         {

@@ -145,7 +145,7 @@ public sealed class MissionPreflightService(
                     route.Select(item => item.Position).ToArray(), cancellationToken);
                 terrainSampleCount = elevations.Count;
                 var clearances = CalculateClearances(
-                    route, elevations, _options.ReturnToHomeAltitudeMeters, dock.EllipsoidHeightMeters);
+                    route, elevations, _options.ReturnToHomeAltitudeMeters);
                 minimumClearance = clearances.Min();
                 AddCheck(checks, "TERRAIN_CLEARANCE", "Terrain clearance",
                     minimumClearance + 0.01 >= _options.MinimumTerrainClearanceMeters,
@@ -181,13 +181,12 @@ public sealed class MissionPreflightService(
 
                 mappedObstacleCount = obstacleProfile.ObstacleCount;
                 var flightHeights = CalculateFlightHeights(
-                    obstacleRoute, elevations, _options.ReturnToHomeAltitudeMeters, dock.EllipsoidHeightMeters);
+                    obstacleRoute, elevations, _options.ReturnToHomeAltitudeMeters);
                 var buildingClearances = obstacleProfile.Samples
                     .Select((sample, index) => new
                     {
                         Sample = sample,
-                        Clearance = flightHeights[index] -
-                            (elevations[index].EllipsoidHeightMeters + sample.MaximumHeightAboveGroundMeters)
+                        Clearance = flightHeights[index] - sample.MaximumEllipsoidHeightMeters!.Value
                     })
                     .Where(item => item.Sample.ObstacleIds.Count > 0)
                     .ToArray();
@@ -309,7 +308,7 @@ public sealed class MissionPreflightService(
         var nodes = new List<RouteNode>
         {
             new(new GeoCoordinate(dock.Latitude, dock.Longitude),
-                _options.TakeoffAltitudeMeters, AltitudeReference.RelativeToHome, true)
+                Math.Max(_options.TakeoffAltitudeMeters, dock.EllipsoidHeightMeters + _options.MinimumTerrainClearanceMeters), AltitudeReference.Wgs84Ellipsoid, true)
         };
         nodes.AddRange(mission.Waypoints.Select(item => new RouteNode(
             new GeoCoordinate(item.Latitude, item.Longitude),
@@ -319,7 +318,7 @@ public sealed class MissionPreflightService(
         nodes.Add(new RouteNode(
             new GeoCoordinate(dock.Latitude, dock.Longitude),
             _options.ReturnToHomeAltitudeMeters,
-            AltitudeReference.RelativeToHome,
+            AltitudeReference.Wgs84Ellipsoid,
             true));
 
         var spacing = Math.Max(requestedSpacingMeters ?? _options.TerrainSampleSpacingMeters, 1);
@@ -353,9 +352,9 @@ public sealed class MissionPreflightService(
     private static IReadOnlyList<double> CalculateClearances(
         IReadOnlyList<RouteSample> route,
         IReadOnlyList<TerrainElevationSample> elevations,
-        double returnToHomeAltitudeMeters, double homeEllipsoidHeight)
+        double returnToHomeAltitudeMeters)
     {
-        var flightHeights = CalculateFlightHeights(route, elevations, returnToHomeAltitudeMeters, homeEllipsoidHeight);
+        var flightHeights = CalculateFlightHeights(route, elevations, returnToHomeAltitudeMeters);
         return flightHeights
             .Select((height, index) => height - elevations[index].EllipsoidHeightMeters)
             .ToArray();
@@ -364,65 +363,28 @@ public sealed class MissionPreflightService(
     private static IReadOnlyList<double> CalculateFlightHeights(
         IReadOnlyList<RouteSample> route,
         IReadOnlyList<TerrainElevationSample> elevations,
-        double returnToHomeAltitudeMeters, double homeEllipsoidHeight)
+        double returnToHomeAltitudeMeters)
     {
         if (route.Count != elevations.Count)
             throw new InvalidOperationException("Terrain provider returned an incomplete route profile.");
 
         var flightHeights = new double[route.Count];
-        var homeTerrainHeight = homeEllipsoidHeight;
         for (var index = 0; index < route.Count; index++)
         {
             var sample = route[index];
-            if (sample.Start.Reference == AltitudeReference.MeanSeaLevel ||
-                sample.End.Reference == AltitudeReference.MeanSeaLevel)
-            {
-                throw new InvalidOperationException(
-                    "MSL mission altitude cannot be compared with Cesium ellipsoid terrain until a geoid model is configured.");
-            }
-
-            var startTerrainHeight = FindNodeTerrainHeight(sample.Start.Position, route, elevations);
-            var endTerrainHeight = FindNodeTerrainHeight(sample.End.Position, route, elevations);
-            var startHeight = ResolveAbsoluteHeight(sample.Start, startTerrainHeight, homeTerrainHeight);
-            var endHeight = ResolveAbsoluteHeight(sample.End, endTerrainHeight, homeTerrainHeight);
+            if (sample.Start.Reference != AltitudeReference.Wgs84Ellipsoid || sample.End.Reference != AltitudeReference.Wgs84Ellipsoid)
+                throw new InvalidOperationException("Mission preflight requires absolute WGS84 ellipsoid heights.");
+            var startHeight = sample.Start.AltitudeMeters;
+            var endHeight = sample.End.AltitudeMeters;
+            if (!AltitudeDatum.IsValid(startHeight) || !AltitudeDatum.IsValid(endHeight))
+                throw new InvalidOperationException("Mission exceeds the simulator absolute altitude envelope.");
             if (sample.End.IsHome)
-            {
-                var returnHeight = homeTerrainHeight + returnToHomeAltitudeMeters;
-                startHeight = Math.Max(startHeight, returnHeight);
-                endHeight = returnHeight;
-            }
+                startHeight = endHeight = Math.Max(startHeight, returnToHomeAltitudeMeters);
             flightHeights[index] = Lerp(startHeight, endHeight, sample.Fraction);
         }
 
         return flightHeights;
     }
-
-    private static double FindNodeTerrainHeight(
-        GeoCoordinate node,
-        IReadOnlyList<RouteSample> route,
-        IReadOnlyList<TerrainElevationSample> elevations)
-    {
-        for (var index = 0; index < route.Count; index++)
-        {
-            if (Math.Abs(route[index].Position.Latitude - node.Latitude) < 1e-9 &&
-                Math.Abs(route[index].Position.Longitude - node.Longitude) < 1e-9)
-                return elevations[index].EllipsoidHeightMeters;
-        }
-
-        throw new InvalidOperationException("Terrain profile is missing a mission route node.");
-    }
-
-    private static double ResolveAbsoluteHeight(
-        RouteNode node,
-        double terrainHeight,
-        double homeTerrainHeight) =>
-        node.Reference switch
-        {
-            AltitudeReference.RelativeToHome => homeTerrainHeight + node.AltitudeMeters,
-            AltitudeReference.RelativeToTerrain => terrainHeight + node.AltitudeMeters,
-            AltitudeReference.Wgs84Ellipsoid => node.AltitudeMeters,
-            _ => throw new InvalidOperationException($"Altitude reference '{node.Reference}' is not supported for terrain preflight.")
-        };
 
     private static void AddCheck(
         ICollection<PreflightCheck> checks,

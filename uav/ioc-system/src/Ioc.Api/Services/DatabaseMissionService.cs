@@ -14,7 +14,8 @@ public sealed class DatabaseMissionService(
     public IReadOnlyCollection<MissionDefinition> GetMissions(string? vehicleId = null)
     {
         using var db = contextFactory.CreateDbContext();
-        var query = db.MissionDefinitions.AsNoTracking().Include(item => item.Waypoints).AsQueryable();
+        var query = db.MissionDefinitions.AsNoTracking().Include(item => item.Waypoints)
+            .Where(item => item.Status != MissionDefinitionStatus.Deleted);
         if (vehicleId is not null)
         {
             query = query.Where(item => item.VehicleId == vehicleId);
@@ -67,10 +68,10 @@ public sealed class DatabaseMissionService(
             var displayIndex = index + 1;
             if (waypoint.Latitude is < -90 or > 90 || waypoint.Longitude is < -180 or > 180)
                 errors.Add($"Waypoint {displayIndex} has invalid coordinates.");
-            if (waypoint.AltitudeMeters is < 10 or > 500)
-                errors.Add($"Waypoint {displayIndex} altitude must be between 10 and 500 meters in the simulator.");
-            if (waypoint.AltitudeReference is AltitudeReference.Wgs84Ellipsoid)
-                errors.Add($"Waypoint {displayIndex} must use MSL, relative-to-home, or terrain-relative altitude.");
+            if (!AltitudeDatum.IsValid(waypoint.AltitudeMeters))
+                errors.Add($"Waypoint {displayIndex} requires a finite WGS84 ellipsoid height between -1000 and 500 m.");
+            if (waypoint.AltitudeReference != AltitudeReference.Wgs84Ellipsoid)
+                errors.Add($"Waypoint {displayIndex} must use the system WGS84 ellipsoid datum.");
             if (waypoint.SpeedMetersPerSecond is < 1 or > 30)
                 errors.Add($"Waypoint {displayIndex} speed must be between 1 and 30 m/s in the simulator.");
             if (waypoint.HoldSeconds is < 0 or > 600)
@@ -123,14 +124,20 @@ public sealed class DatabaseMissionService(
 
     public MissionDefinition Update(Guid missionId, SaveMissionDefinitionRequest request)
     {
-        var validation = Validate(request);
-        ThrowIfInvalid(validation);
         using var db = contextFactory.CreateDbContext();
         var entity = db.MissionDefinitions.Include(item => item.Waypoints)
             .SingleOrDefault(item => item.Id == missionId)
             ?? throw new KeyNotFoundException($"Mission '{missionId}' was not found.");
         if (entity.Status != MissionDefinitionStatus.Draft)
-            throw new InvalidOperationException("Only draft missions can be edited.");
+            throw new InvalidOperationException("Only draft routes can be edited. Unset the route before editing.");
+        var validation = Validate(request);
+        ThrowIfInvalid(validation);
+
+        using var transaction = db.Database.BeginTransaction();
+        // Free the unique (definition, sequence) slots before inserting replacement waypoints.
+        db.MissionWaypoints.RemoveRange(entity.Waypoints);
+        entity.Waypoints = [];
+        SaveWithConcurrency(db, "Mission was changed by another request.");
 
         var vehicle = gateway.GetVehicle(request.VehicleId)!;
         entity.Name = request.Name.Trim();
@@ -141,9 +148,10 @@ public sealed class DatabaseMissionService(
         entity.EstimatedDistanceMeters = validation.EstimatedDistanceMeters;
         entity.EstimatedDurationSeconds = validation.EstimatedDurationSeconds;
         entity.UpdatedAt = DateTimeOffset.UtcNow;
-        db.MissionWaypoints.RemoveRange(entity.Waypoints);
         entity.Waypoints = ToWaypointEntities(request.Waypoints);
+        db.MissionWaypoints.AddRange(entity.Waypoints);
         SaveWithConcurrency(db, "Mission was changed by another request.");
+        transaction.Commit();
         return entity.ToDomain();
     }
 
@@ -154,6 +162,8 @@ public sealed class DatabaseMissionService(
         var current = db.MissionDefinitions.Include(item => item.Waypoints)
             .SingleOrDefault(item => item.Id == missionId)
             ?? throw new KeyNotFoundException($"Mission '{missionId}' was not found.");
+        if (current.Status == MissionDefinitionStatus.Deleted)
+            throw new InvalidOperationException("Deleted routes cannot be activated.");
         var request = new SaveMissionDefinitionRequest(
             current.Name,
             current.VehicleId,
@@ -171,7 +181,7 @@ public sealed class DatabaseMissionService(
             item.Id != current.Id).ToArray();
         foreach (var item in previous)
         {
-            item.Status = MissionDefinitionStatus.Inactive;
+            item.Status = MissionDefinitionStatus.Draft;
             item.UpdatedAt = now;
         }
 
@@ -187,6 +197,32 @@ public sealed class DatabaseMissionService(
         SaveWithConcurrency(db, "Active mission was changed by another request.");
         transaction.Commit();
         return current.ToDomain();
+    }
+
+    public void Delete(Guid missionId)
+    {
+        using var db = contextFactory.CreateDbContext();
+        var entity = db.MissionDefinitions.SingleOrDefault(item => item.Id == missionId)
+            ?? throw new KeyNotFoundException($"Mission '{missionId}' was not found.");
+        if (entity.Status == MissionDefinitionStatus.Deleted) return;
+        entity.Status = MissionDefinitionStatus.Deleted;
+        entity.UpdatedAt = DateTimeOffset.UtcNow;
+        SaveWithConcurrency(db, "Mission was changed by another request.");
+    }
+
+    public MissionDefinition UnsetActive(Guid missionId)
+    {
+        using var db = contextFactory.CreateDbContext();
+        var entity = db.MissionDefinitions.Include(item => item.Waypoints)
+            .SingleOrDefault(item => item.Id == missionId)
+            ?? throw new KeyNotFoundException($"Mission '{missionId}' was not found.");
+        if (entity.Status == MissionDefinitionStatus.Deleted)
+            throw new InvalidOperationException("Deleted routes cannot be unset.");
+        if (entity.Status == MissionDefinitionStatus.Draft) return entity.ToDomain();
+        entity.Status = MissionDefinitionStatus.Draft;
+        entity.UpdatedAt = DateTimeOffset.UtcNow;
+        SaveWithConcurrency(db, "Mission was changed by another request.");
+        return entity.ToDomain();
     }
 
     private static List<MissionWaypointEntity> ToWaypointEntities(IReadOnlyList<MissionWaypointInput> waypoints) =>

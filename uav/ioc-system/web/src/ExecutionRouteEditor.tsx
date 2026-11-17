@@ -27,7 +27,7 @@ export default function ExecutionRouteEditor({ execution, map, telemetry, home, 
     const add = (event: MapMouseEvent) => {
       setDraft(current => [...current, { id: crypto.randomUUID(), sequence: current.length + 1,
         latitude: event.lngLat.lat, longitude: event.lngLat.lng, altitudeMeters: 80,
-        altitudeReference: "RelativeToHome", speedMetersPerSecond: 12, holdSeconds: 0 }]);
+        altitudeReference: "Wgs84Ellipsoid", speedMetersPerSecond: 12, holdSeconds: 0 }]);
       requestKeyRef.current = null;
     };
     map.getCanvas().style.cursor = "crosshair";
@@ -53,8 +53,7 @@ export default function ExecutionRouteEditor({ execution, map, telemetry, home, 
     if (!map) return;
     const coordinates = (route: MissionWaypoint[]) => {
       const remaining = route.filter(p => !completed.includes(p.id)).map(p => [p.longitude, p.latitude]);
-      return [...(telemetry ? [[telemetry.longitude, telemetry.latitude]] : []), ...remaining,
-        ...(home ? [[home.longitude, home.latitude]] : [])];
+      return [...(telemetry ? [[telemetry.longitude, telemetry.latitude]] : []), ...remaining];
     };
     const draw = (id: string, route: MissionWaypoint[]) => {
       const line = coordinates(route);
@@ -143,8 +142,7 @@ export default function ExecutionRouteEditor({ execution, map, telemetry, home, 
             setDraft(current => current.filter(p => p.id !== point.id)); requestKeyRef.current = null;
           }}>×</button></div></div>
         <div className="waypoint-fields">
-          <label><span>ĐỘ CAO (m)</span><input type="number" min="10" max="500" disabled={locked} value={point.altitudeMeters} onChange={e => change(point.id, { altitudeMeters: Number(e.target.value) })} /></label>
-          <label><span>HỆ QUY CHIẾU</span><select disabled={locked} value={point.altitudeReference} onChange={e => change(point.id, { altitudeReference: e.target.value as MissionWaypoint["altitudeReference"] })}><option value="RelativeToHome">So với Home</option><option value="RelativeToTerrain">So với địa hình</option></select></label>
+          <label><span>CAO ĐỘ TUYỆT ĐỐI (m)</span><input type="number" min="-1000" max="500" disabled={locked} value={point.altitudeMeters} onChange={e => change(point.id, { altitudeMeters: Number(e.target.value) })} /></label>
           <label><span>TỐC ĐỘ (m/s)</span><input type="number" min="1" max="30" disabled={locked} value={point.speedMetersPerSecond} onChange={e => change(point.id, { speedMetersPerSecond: Number(e.target.value) })} /></label>
           <label><span>TREO TỔNG (giây)</span><input type="number" min="0" max="600" disabled={locked} value={point.holdSeconds} onChange={e => change(point.id, { holdSeconds: Number(e.target.value) })} /></label>
         </div>

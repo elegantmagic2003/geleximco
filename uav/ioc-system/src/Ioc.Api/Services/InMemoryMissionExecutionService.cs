@@ -128,7 +128,9 @@ public sealed class InMemoryMissionExecutionService : IMissionExecutionService
         {
             if ((current.LivePlan?.Revision ?? 1) != expectedRevision || TerminalStatuses.Contains(current.Status))
                 throw new InvalidOperationException("Execution plan changed or ended. Reload before editing.");
-            return current with { LivePlan = plan, Status = status ?? current.Status, UpdatedAt = DateTimeOffset.UtcNow };
+            return current with { LivePlan = plan, Status = status ?? current.Status,
+                CurrentWaypointSequence = plan.Waypoints.FirstOrDefault(p => p.Id == plan.CurrentWaypointId)?.Sequence,
+                UpdatedAt = DateTimeOffset.UtcNow };
         });
 
     private MissionExecution Update(

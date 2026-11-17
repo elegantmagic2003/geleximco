@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { getActiveMissionExecution, getAvailableCommands, getCommands, sendCommand } from "./api";
 import type { AvailableCommand, MissionExecution, VehicleCommand, VehicleSummary, VehicleTelemetry } from "./types";
 import monitorPlaceholder from "./assets/uav-monitor-placeholder.jpg";
@@ -22,8 +22,10 @@ export default function LiveMonitor({
   vehicleTelemetry: Record<string, VehicleTelemetry>;
   videoUrlByVehicle?: Record<string, string>;
 }) {
-  const [vehicleId, setVehicleId] = useState(vehicles[0]?.id ?? "");
-  const [execution, setExecution] = useState<MissionExecution | null>(null);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const vehicleId = searchParams.get("vehicleId") ?? vehicles[0]?.id ?? "";
+  const [executionState, setExecution] = useState<MissionExecution | null>(null);
+  const execution = executionState?.vehicleId === vehicleId ? executionState : null;
   const [pendingCommand, setPendingCommand] = useState<string | null>(null);
   const [availability, setAvailability] = useState<{ vehicleId: string; commands: AvailableCommand[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -32,8 +34,10 @@ export default function LiveMonitor({
   const refreshRevisionRef = useRef(0);
 
   useEffect(() => {
-    if (!vehicleId && vehicles[0]) setVehicleId(vehicles[0].id);
-  }, [vehicleId, vehicles]);
+    if (vehicles.length && !vehicles.some(item => item.id === vehicleId)) {
+      setSearchParams({ vehicleId: vehicles[0].id }, { replace: true });
+    }
+  }, [vehicleId, vehicles, setSearchParams]);
 
   useEffect(() => {
     if (!vehicleId) return;
@@ -79,6 +83,7 @@ export default function LiveMonitor({
   const holdCommand = commands.find((command) => command.type === "RESUME")
     ?? commands.find((command) => command.type === "HOLD");
   const rthCommand = commands.find((command) => command.type === "RTH");
+  const otherCommands = commands.filter(command => command.type === "LAND");
   const missionStatus = (execution?.vehicleId === vehicleId ? execution.status : null) ?? telemetry?.flightState ?? "Unknown";
   const selectableVehicles = useMemo(
     () => vehicles.filter((item) => item.online || item.id === vehicleId),
@@ -126,7 +131,7 @@ export default function LiveMonitor({
         <span className={`live-dot ${vehicle?.online ? "online" : "offline"}`} />
         <strong>{vehicle?.online ? "LIVE" : "OFFLINE"}</strong>
         <i>·</i>
-        <select aria-label="UAV đang giám sát" disabled={pendingCommand !== null} value={vehicleId} onChange={(event) => setVehicleId(event.target.value)}>
+        <select aria-label="UAV đang giám sát" disabled={pendingCommand !== null} value={vehicleId} onChange={(event) => setSearchParams({ vehicleId: event.target.value })}>
           {selectableVehicles.map((item) => <option key={item.id} value={item.id}>{item.id}</option>)}
         </select>
       </div>
@@ -141,7 +146,7 @@ export default function LiveMonitor({
       <div className="monitor-telemetry-bar">
         <div><span className="telemetry-icon">▰</span><small>Battery</small><strong>{formatMetric(telemetry?.batteryPercent)}%</strong></div>
         <i />
-        <div><span className="telemetry-icon">△</span><small>Altitude</small><strong>{formatMetric(telemetry?.altitudeMeters)} m</strong></div>
+        <div title="Cao độ WGS84 ellipsoid; giá trị âm không đồng nghĩa nằm dưới mực nước biển."><span className="telemetry-icon">△</span><small>Cao độ tuyệt đối</small><strong>{formatMetric(telemetry?.altitudeMeters)} m</strong></div>
         <i />
         <div><span className="telemetry-icon">◴</span><small>Speed</small><strong>{formatMetric(telemetry?.groundSpeedMetersPerSecond, 1)} m/s</strong></div>
         <i />
@@ -150,9 +155,9 @@ export default function LiveMonitor({
 
       {!videoUrl && <div className="monitor-source-note">SIMULATOR PREVIEW · WAITING FOR VMS VIDEO SOURCE</div>}
       {error && <div className="monitor-error" role="alert">{error}</div>}
-      {!error && lastCommand?.vehicleId === vehicleId && lastCommand.type === "RTH" && (
-        <div className="monitor-error" role={lastCommand.status === "Failed" ? "alert" : "status"}>
-          RTH · {lastCommand.status}: {lastCommand.message}
+      {!error && lastCommand?.vehicleId === vehicleId && (
+        <div className={`monitor-error ${lastCommand.status === "Failed" ? "" : "monitor-command-feedback"}`} role={lastCommand.status === "Failed" ? "alert" : "status"}>
+          {lastCommand.type} · {lastCommand.status}: {lastCommand.message}
         </div>
       )}
 
@@ -164,7 +169,10 @@ export default function LiveMonitor({
       </div>
 
       <div className="monitor-flight-controls" aria-label="Điều khiển chuyến bay">
-        {execution?.vehicleId === vehicleId && <Link className="monitor-edit-route" to={`/missions?vehicleId=${encodeURIComponent(vehicleId)}&executionId=${execution.id}`}>Điều chỉnh tuyến trên GIS</Link>}
+        {execution && <Link className="monitor-edit-route" title="Điều chỉnh tuyến trên GIS" to={`/missions?vehicleId=${encodeURIComponent(vehicleId)}&executionId=${execution.id}`}>Sửa tuyến</Link>}
+        {otherCommands.map(command => <button key={command.type} className="monitor-hold" disabled={pendingCommand !== null} onClick={() => void requestCommand(command)}>
+          {pendingCommand === command.type ? `SENDING ${command.type}` : command.type}
+        </button>)}
         <button className="monitor-hold" disabled={!holdCommand || pendingCommand !== null} onClick={() => void requestCommand(holdCommand)}>
           <span aria-hidden="true">{holdCommand?.type === "RESUME" ? "▶" : "Ⅱ"}</span>
           {pendingCommand === "HOLD" || pendingCommand === "RESUME" ? `SENDING ${pendingCommand}` : holdCommand?.type ?? "HOLD"}

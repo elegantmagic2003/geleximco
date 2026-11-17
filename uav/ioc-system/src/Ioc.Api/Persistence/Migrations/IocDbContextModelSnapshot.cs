@@ -249,8 +249,10 @@ namespace Ioc.Api.Persistence.Migrations
 
                     b.Property<string>("AltitudeReference")
                         .IsRequired()
+                        .ValueGeneratedOnAdd()
                         .HasMaxLength(32)
-                        .HasColumnType("character varying(32)");
+                        .HasColumnType("character varying(32)")
+                        .HasDefaultValue("Wgs84Ellipsoid");
 
                     b.Property<int>("HoldSeconds")
                         .HasColumnType("integer");
@@ -291,8 +293,10 @@ namespace Ioc.Api.Persistence.Migrations
 
                     b.Property<string>("AltitudeReference")
                         .IsRequired()
+                        .ValueGeneratedOnAdd()
                         .HasMaxLength(32)
-                        .HasColumnType("character varying(32)");
+                        .HasColumnType("character varying(32)")
+                        .HasDefaultValue("Wgs84Ellipsoid");
 
                     b.Property<int>("HoldSeconds")
                         .HasColumnType("integer");

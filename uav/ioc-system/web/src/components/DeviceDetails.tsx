@@ -1,11 +1,10 @@
+import { Link } from "react-router-dom";
 import { DefinitionList, MetricCard, StatusDot } from "./DeviceUi";
 import { formatNumber, formatTime } from "../lib/telemetry";
 import type {
-  AvailableCommand,
   DockSummary,
   DockTelemetry,
   MissionDefinition,
-  MissionPreflightAssessment,
   VehicleCommand,
   VehicleSummary,
   VehicleTelemetry,
@@ -17,31 +16,15 @@ export function VehicleDetail({
   homeDock,
   homeDockTelemetry,
   commands,
-  availableCommands,
   activeMission,
-  preflight,
-  pendingCommand,
-  onCommand,
-  onStartMission,
 }: {
   vehicle: VehicleSummary;
   telemetry: VehicleTelemetry;
   homeDock?: DockSummary;
   homeDockTelemetry?: DockTelemetry;
   commands: VehicleCommand[];
-  availableCommands: AvailableCommand[];
   activeMission: MissionDefinition | null;
-  preflight?: MissionPreflightAssessment;
-  pendingCommand: string | null;
-  onCommand: (command: AvailableCommand) => void;
-  onStartMission: () => void;
 }) {
-  const canStartMission = Boolean(
-    activeMission &&
-    vehicle.online &&
-    ["Docked", "Charging", "Standby"].includes(vehicle.flightState),
-  );
-
   return (
     <>
       <section className="device-header panel">
@@ -65,56 +48,15 @@ export function VehicleDetail({
 
       <section className="panel command-card command-panel">
         <div className="card-heading">
-          <div><span className="eyebrow">CONTEXTUAL CONTROL</span><h3>Lệnh khả dụng</h3></div>
-          <span className="sim-chip">SIMULATOR</span>
+          <div><span className="eyebrow">ĐIỀU HÀNH UAV</span><h3>{activeMission?.name ?? "Chưa có tuyến được kích hoạt"}</h3></div>
+          <Link className="monitor-edit-route" to={`/${telemetry.inAir ? "monitor" : "missions"}?vehicleId=${encodeURIComponent(vehicle.id)}`}>{telemetry.inAir ? "Theo dõi trên Live Monitor" : "Chuẩn bị nhiệm vụ trên GIS"}</Link>
         </div>
-        <div className="active-route-control">
-          <div>
-            <span>ACTIVE PATROL ROUTE</span>
-            <strong>{activeMission?.name ?? "Chưa set tuyến tuần tra"}</strong>
-            <small>{activeMission ? `${activeMission.waypoints.length} waypoint · v${activeMission.version}` : "Tạo và set tuyến trong Mission Planner"}</small>
-          </div>
-          <button disabled={!canStartMission || pendingCommand !== null} onClick={onStartMission}>
-            {pendingCommand === "PREFLIGHT"
-              ? "Đang kiểm tra..."
-              : pendingCommand === "START_MISSION" ? "Đang bắt đầu..." : "Start Mission"}
-          </button>
-        </div>
-        {preflight && (
-          <div className={`preflight-summary preflight-${preflight.decision.toLowerCase()}`}>
-            <strong>PREFLIGHT {preflight.decision.toUpperCase()}</strong>
-            <span>Landing battery {preflight.projectedLandingBatteryPercent.toFixed(1)}%</span>
-            <span>Terrain clearance {preflight.minimumTerrainClearanceMeters?.toFixed(1) ?? "--"} m</span>
-            <span>Building clearance {preflight.minimumObstacleClearanceMeters?.toFixed(1) ?? "N/A"} m</span>
-            <span>{preflight.mappedObstacleCount} OSM buildings · {preflight.terrainSampleCount} terrain samples</span>
-            {preflight.checks.some((check) => check.status === "Warning") &&
-              <span>⚠ Obstacle coverage is advisory</span>}
-          </div>
-        )}
-        {availableCommands.length > 0 ? (
-          <div className="available-commands">
-            {availableCommands.map((command) => (
-              <button
-                key={command.type}
-                className={`command-button command-${command.type.toLowerCase()}`}
-                disabled={pendingCommand !== null}
-                onClick={() => onCommand(command)}
-              >
-                <small>{command.type}</small>
-                <strong>{pendingCommand === command.type ? "Đang gửi..." : command.displayName}</strong>
-                {command.requiresConfirmation && <span>Xác nhận bắt buộc</span>}
-              </button>
-            ))}
-          </div>
-        ) : (
-          <p className="empty-copy">Không có lệnh phù hợp với trạng thái hiện tại.</p>
-        )}
-        <p className="control-note">Danh sách này do backend xác định từ trạng thái UAV, không phải nút lệnh cố định trên giao diện.</p>
+        <p className="control-note">{activeMission ? `${activeMission.waypoints.length} waypoint · v${activeMission.version}. ` : ""}Chuẩn bị tuyến và bắt đầu nhiệm vụ trên GIS. Theo dõi camera và can thiệp chuyến bay tại Live Monitor.</p>
       </section>
 
       <section className="telemetry-metrics">
         <MetricCard label="BATTERY" value={formatNumber(telemetry.batteryPercent, 1)} unit="%" detail={telemetry.remainingFlightTimeSeconds ? `${Math.ceil(telemetry.remainingFlightTimeSeconds / 60)} min remaining` : "Estimate unavailable"} />
-        <MetricCard label="ALTITUDE" value={formatNumber(telemetry.altitudeMeters, 1)} unit="m" detail={telemetry.inAir ? "AGL từ UA" : "Ground"} />
+        <MetricCard label="CAO ĐỘ TUYỆT ĐỐI" value={formatNumber(telemetry.altitudeMeters, 1)} unit="m" detail={telemetry.terrainClearanceMeters === undefined ? "WGS84 ellipsoid" : `${formatNumber(telemetry.terrainClearanceMeters, 1)} m trên terrain · ellipsoid`} />
         <MetricCard label="GROUND SPEED" value={formatNumber(telemetry.groundSpeedMetersPerSecond, 1)} unit="m/s" detail={`Heading ${telemetry.headingDegrees.toFixed(0)}°`} />
         <MetricCard label="DATA LINK" value={telemetry.linkQualityPercent} unit="%" detail={`Cập nhật ${formatTime(telemetry.timestamp)}`} />
       </section>
@@ -221,6 +163,7 @@ export function DockDetail({ dock, telemetry, pairedVehicle }: {
             ["Power", telemetry.powerState],
             ["Network", telemetry.networkState],
             ["Occupied vehicle", telemetry.occupiedVehicleId ?? "EMPTY"],
+            ["Cao độ terrain (ellipsoid)", `${dock.ellipsoidHeightMeters.toFixed(2)} m`],
             ["Vehicle position", telemetry.vehiclePositionState],
             ["Controller", telemetry.controllerHealth],
             ["Pad clear", telemetry.padClear ? "YES" : "NO"],

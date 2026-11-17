@@ -4,7 +4,8 @@ public enum MissionDefinitionStatus
 {
     Draft,
     Active,
-    Inactive
+    Inactive,
+    Deleted
 }
 
 public enum MissionType
@@ -34,18 +35,18 @@ public sealed record MissionWaypointInput(
     double Latitude,
     double Longitude,
     double AltitudeMeters,
-    AltitudeReference AltitudeReference,
-    double SpeedMetersPerSecond,
-    int HoldSeconds);
+    AltitudeReference AltitudeReference = AltitudeReference.Wgs84Ellipsoid,
+    double SpeedMetersPerSecond = 12,
+    int HoldSeconds = 0);
 
 public sealed record MissionWaypoint(
     int Sequence,
     double Latitude,
     double Longitude,
     double AltitudeMeters,
-    AltitudeReference AltitudeReference,
-    double SpeedMetersPerSecond,
-    int HoldSeconds,
+    AltitudeReference AltitudeReference = AltitudeReference.Wgs84Ellipsoid,
+    double SpeedMetersPerSecond = 12,
+    int HoldSeconds = 0,
     Guid Id = default);
 
 public sealed record SaveMissionDefinitionRequest(
@@ -106,7 +107,7 @@ public sealed record MissionValidationResult(
     double EstimatedDistanceMeters,
     int EstimatedDurationSeconds);
 
-public sealed record StartMissionRequest(string? IdempotencyKey);
+public sealed record StartMissionRequest(string? IdempotencyKey, Guid? MissionDefinitionId = null, int? MissionDefinitionVersion = null);
 
 public sealed record StartMissionResult(
     MissionExecution Execution,

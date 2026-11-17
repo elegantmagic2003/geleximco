@@ -26,6 +26,8 @@ public static class FlightCorridorPreflight
                 Math.Abs(building.Longitude - position.Longitude) > 1e-8)
                 throw new InvalidOperationException("Preflight returned an invalid flight corridor profile.");
         }
-        return (elevations, profile);
+        return (elevations, profile with { Samples = profile.Samples.Select((sample, index) => sample with {
+            MaximumEllipsoidHeightMeters = Domain.AltitudeDatum.ObstacleTop(elevations[index].EllipsoidHeightMeters, sample.MaximumHeightAboveGroundMeters)
+        }).ToArray() });
     }
 }

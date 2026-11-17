@@ -16,6 +16,7 @@ public enum VehicleFlightState
 
 public enum AltitudeReference
 {
+    // Legacy tags are retained solely to identify and migrate persisted historical data.
     RelativeToHome,
     RelativeToTerrain,
     MeanSeaLevel,
@@ -159,7 +160,7 @@ public sealed record VehicleTelemetry
     public required double Latitude { get; init; }
     public required double Longitude { get; init; }
     public required double AltitudeMeters { get; init; }
-    public AltitudeReference AltitudeReference { get; init; } = AltitudeReference.RelativeToHome;
+    public AltitudeReference AltitudeReference { get; init; } = AltitudeReference.Wgs84Ellipsoid;
     public double? EllipsoidHeightMeters { get; init; }
     public double? AmslAltitudeMeters { get; init; }
     public double? TerrainElevationMeters { get; init; }

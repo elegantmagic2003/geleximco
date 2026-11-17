@@ -140,6 +140,7 @@ public sealed class DatabaseMissionExecutionService(
                 throw new InvalidOperationException("Execution plan changed or ended. Reload before editing.");
             entity.LivePlanJson = JsonSerializer.Serialize(plan);
             entity.Status = status ?? entity.Status;
+            entity.CurrentWaypointSequence = plan.Waypoints.FirstOrDefault(p => p.Id == plan.CurrentWaypointId)?.Sequence;
             entity.UpdatedAt = DateTimeOffset.UtcNow;
         });
 

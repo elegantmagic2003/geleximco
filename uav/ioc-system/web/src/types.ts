@@ -10,11 +10,7 @@ export type FlightState =
   | "Charging"
   | "Fault";
 
-export type AltitudeReference =
-  | "Wgs84Ellipsoid"
-  | "MeanSeaLevel"
-  | "RelativeToHome"
-  | "RelativeToTerrain";
+export type AltitudeReference = "Wgs84Ellipsoid";
 
 export type CommandStatus =
   | "Created"
@@ -172,7 +168,8 @@ export interface VehicleCommand {
 export type MissionDefinitionStatus =
   | "Draft"
   | "Active"
-  | "Inactive";
+  | "Inactive"
+  | "Deleted";
 
 export type MissionType = "Patrol" | "IncidentResponse";
 

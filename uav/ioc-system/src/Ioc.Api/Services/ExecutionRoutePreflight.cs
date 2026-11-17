@@ -20,7 +20,7 @@ public sealed class ExecutionRoutePreflight(ITerrainElevationProvider terrain, I
         var startedAt = DateTimeOffset.UtcNow;
         ValidateWaypoints(plan.Waypoints);
         if (!telemetry.InAir || telemetry.HomeDockId != home.Id ||
-            telemetry.AltitudeReference != AltitudeReference.RelativeToHome ||
+            telemetry.AltitudeReference != AltitudeReference.Wgs84Ellipsoid ||
             !double.IsFinite(telemetry.AltitudeMeters) ||
             !ValidPosition(telemetry.Latitude, telemetry.Longitude) ||
             (DateTimeOffset.UtcNow - telemetry.Timestamp).TotalSeconds > _options.MaximumTelemetryAgeSeconds ||
@@ -32,7 +32,7 @@ public sealed class ExecutionRoutePreflight(ITerrainElevationProvider terrain, I
 
         var pending = plan.Waypoints.Where(p => !plan.CompletedWaypointIds.Contains(p.Id)).ToArray();
         var nodes = new List<(GeoCoordinate Position, double Altitude, AltitudeReference Reference)>
-        { (new(telemetry.Latitude, telemetry.Longitude), telemetry.AltitudeMeters, AltitudeReference.RelativeToHome) };
+        { (new(telemetry.Latitude, telemetry.Longitude), telemetry.AltitudeMeters, AltitudeReference.Wgs84Ellipsoid) };
         nodes.AddRange(pending.Select(p => (new GeoCoordinate(p.Latitude, p.Longitude), p.AltitudeMeters, p.AltitudeReference)));
         var positions = new List<GeoCoordinate> { nodes[0].Position };
         var segments = new List<(int From, int To, double Fraction)> { (0, 0, 0) };
@@ -63,13 +63,11 @@ public sealed class ExecutionRoutePreflight(ITerrainElevationProvider terrain, I
             terrain, obstacles, positions, _options.ObstacleHorizontalBufferMeters, cancellationToken);
         var heights = nodes.Select((node, index) => node.Reference switch
         {
-            AltitudeReference.RelativeToHome => home.EllipsoidHeightMeters + node.Altitude,
-            AltitudeReference.RelativeToTerrain => elevations[nodeIndices[index]].EllipsoidHeightMeters + node.Altitude,
             AltitudeReference.Wgs84Ellipsoid => node.Altitude,
-            _ => throw new InvalidOperationException("MSL live route changes require a configured geoid model.")
+            _ => throw new InvalidOperationException("Live routes must use absolute WGS84 ellipsoid heights.")
         }).ToArray();
-        if (heights.Any(height => !double.IsFinite(height) || height < home.EllipsoidHeightMeters + 10 || height > home.EllipsoidHeightMeters + 500))
-            throw new InvalidOperationException("Live route exceeds the simulator altitude envelope relative to Home Dock.");
+        if (heights.Any(height => !AltitudeDatum.IsValid(height)))
+            throw new InvalidOperationException("Live route exceeds the simulator absolute altitude envelope.");
         for (var index = 1; index < heights.Length; index++)
         {
             // Add a conservative vertical allowance as well as the horizontal flight time.
@@ -82,12 +80,12 @@ public sealed class ExecutionRoutePreflight(ITerrainElevationProvider terrain, I
             if (height - elevations[index].EllipsoidHeightMeters + 0.01 < _options.MinimumTerrainClearanceMeters)
                 throw new InvalidOperationException("Live route preflight rejected: insufficient terrain clearance on the remaining route.");
             if (buildings.Samples[index].ObstacleIds.Count > 0 &&
-                height - elevations[index].EllipsoidHeightMeters - buildings.Samples[index].MaximumHeightAboveGroundMeters + 0.01 < _options.MinimumObstacleClearanceMeters)
+                height - buildings.Samples[index].MaximumEllipsoidHeightMeters!.Value + 0.01 < _options.MinimumObstacleClearanceMeters)
                 throw new InvalidOperationException("Live route preflight rejected: a mapped building blocks the remaining route.");
         }
         var last = nodes[^1].Position;
         var returnStart = telemetry with { Latitude = last.Latitude, Longitude = last.Longitude,
-            AltitudeMeters = heights[^1] - home.EllipsoidHeightMeters, Timestamp = DateTimeOffset.UtcNow };
+            AltitudeMeters = heights[^1], Timestamp = DateTimeOffset.UtcNow };
         var returnPlan = await returnPlanner.PlanAsync(returnStart, home, cancellationToken);
         var previous = last;
         var altitude = returnStart.AltitudeMeters;
@@ -99,7 +97,7 @@ public sealed class ExecutionRoutePreflight(ITerrainElevationProvider terrain, I
             previous = next;
             altitude = leg.AltitudeMeters;
         }
-        seconds += altitude / 5 + _options.TakeoffAndLandingAllowanceSeconds + (DateTimeOffset.UtcNow - startedAt).TotalSeconds;
+        seconds += Math.Max(0, altitude - home.EllipsoidHeightMeters) / 5 + _options.TakeoffAndLandingAllowanceSeconds + (DateTimeOffset.UtcNow - startedAt).TotalSeconds;
         if (telemetry.RemainingFlightTimeSeconds is not > 0 || !double.IsFinite(telemetry.BatteryPercent) ||
             telemetry.BatteryPercent * (1 - seconds / telemetry.RemainingFlightTimeSeconds.Value) < _options.RequiredBatteryReservePercent)
             throw new InvalidOperationException("Live route preflight rejected: insufficient projected battery reserve, including return to Home Dock.");
@@ -112,10 +110,10 @@ public sealed class ExecutionRoutePreflight(ITerrainElevationProvider terrain, I
             throw new ArgumentException("Execution waypoints need unique stable IDs; at most 100 points are allowed.");
         foreach (var point in waypoints)
             if (!ValidPosition(point.Latitude, point.Longitude) || !double.IsFinite(point.AltitudeMeters) ||
-                point.AltitudeMeters is < 10 or > 500 || !double.IsFinite(point.SpeedMetersPerSecond) ||
+                !AltitudeDatum.IsValid(point.AltitudeMeters) || !double.IsFinite(point.SpeedMetersPerSecond) ||
                 point.SpeedMetersPerSecond is < 1 or > 30 || point.HoldSeconds is < 0 or > 600 ||
-                point.AltitudeReference is not (AltitudeReference.RelativeToHome or AltitudeReference.RelativeToTerrain))
-                throw new ArgumentException("Invalid execution waypoint: check coordinates, altitude reference, altitude 10–500 m, speed 1–30 m/s and dwell 0–600 s.");
+                point.AltitudeReference != AltitudeReference.Wgs84Ellipsoid)
+                throw new ArgumentException("Invalid execution waypoint: use absolute WGS84 ellipsoid altitude -1000–500 m, speed 1–30 m/s and dwell 0–600 s.");
     }
 
     private static bool ValidPosition(double lat, double lon) => double.IsFinite(lat) && double.IsFinite(lon) &&

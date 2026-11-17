@@ -39,7 +39,8 @@ public sealed record ObstacleSurfaceSample(
     double Latitude,
     double Longitude,
     double MaximumHeightAboveGroundMeters,
-    IReadOnlyList<string> ObstacleIds);
+    IReadOnlyList<string> ObstacleIds,
+    double? MaximumEllipsoidHeightMeters = null);
 
 public sealed record ObstacleProfile(
     string Source,

@@ -68,6 +68,8 @@ public sealed class ExecutionControlTests
         Assert.Equal("AwaitingInstructions", applied.LivePlan!.Phase);
         Assert.Equal(MissionExecutionStatus.Paused, applied.Status);
         Assert.Null(applied.CompletedAt);
+        Assert.Null(applied.CurrentWaypointSequence);
+        Assert.Null(fixture.Gateway.GetTelemetry("UAV")!.CurrentWaypointSequence);
         Assert.Equal(VehicleFlightState.Holding, fixture.Gateway.GetTelemetry("UAV")!.FlightState);
         await Cleanup(fixture);
     }
