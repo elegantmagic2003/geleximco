@@ -1,0 +1,9 @@
+{
+  "recommendations": [
+    "ms-dotnettools.csdevkit",
+    "ms-azuretools.vscode-containers",
+    "redhat.vscode-yaml",
+    "EditorConfig.EditorConfig",
+    "christian-kohler.path-intellisense"
+  ]
+}

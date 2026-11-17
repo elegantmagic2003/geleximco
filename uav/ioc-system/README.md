@@ -31,6 +31,38 @@ Media gateway hiện mới cung cấp nền RTSP/WebRTC và trạng thái stream
 
 Simulator tính thời gian di chuyển từ khoảng cách Haversine, tốc độ waypoint và thay đổi độ cao. `Simulator:TimeScale` mặc định là `1`, nghĩa là thời gian mô phỏng chạy theo tỷ lệ `1:1` với thời gian thực. Một chặng dài vài kilomet vì thế có thể mất vài phút tùy tốc độ waypoint. Tốc độ thẳng đứng tạm lấy theo hồ sơ Q20N trong kịch bản demo: lên cao `8 m/s`, hạ độ cao `5 m/s`; cất cánh mặc định lên `80 m`. Tọa độ và độ cao được nội suy theo `PositionUpdateIntervalMilliseconds`; telemetry timer không tự làm trôi vị trí ngoài task bay.
 
+## Môi trường phát triển trên Windows
+
+Cần Node.js LTS, .NET SDK 10 và Docker Desktop dùng Linux containers/WSL 2.
+Sau lần đầu cài WSL/Virtual Machine Platform, khởi động lại Windows nếu bộ cài
+yêu cầu, rồi mở Docker Desktop và chờ engine sẵn sàng.
+
+Mở `ioc-system.code-workspace` bằng VS Code để dùng cấu hình TypeScript của dự án,
+solution `Ioc.slnx`, extension đề xuất và các task trong `.vscode`.
+C# Dev Kit cài kèm C# và .NET Install Tool; React/TypeScript dùng hỗ trợ tích hợp
+sẵn của VS Code. Các extension bổ sung phục vụ Containers, YAML và đường dẫn.
+
+Khôi phục dependencies từ thư mục `ioc-system`:
+
+```powershell
+dotnet tool restore
+dotnet restore Ioc.slnx
+npm.cmd --prefix web ci
+```
+
+EF Core CLI được cố định trong `.config/dotnet-tools.json`. `global.json` chọn
+SDK .NET 10 ổn định và cho phép dùng feature band mới trong cùng phiên bản 10.0.
+
+Trong VS Code, chạy **Tasks: Run Task → IOC: Start development** để khởi động
+PostgreSQL/PostGIS, MediaMTX, backend và frontend. **Ctrl+Shift+B** build cả hai
+phần; task **IOC: Test backend** chạy bộ test. Có thể chạy từng phần thủ công
+theo hướng dẫn bên dưới.
+
+Sao chép `web/.env.example` thành `web/.env.local` nếu chưa có. Điền Cesium ion
+token của dự án vào file này và .NET User Secrets theo phần backend; Google Maps
+API key là tùy chọn. File `.env.local` được Git ignore. Thiếu Cesium token backend
+thì chưa thể kiểm tra địa hình trong preflight với dữ liệu thật.
+
 ## Cấu trúc
 
 ```text
@@ -64,6 +96,27 @@ Docker volume `ioc-database-data` giữ dữ liệu qua các lần restart conta
 Vì task bay của simulator không tồn tại sau khi process API restart, startup hiện đánh dấu execution chưa kết thúc thành `Failed/SIMULATOR_RESTARTED` và command dở dang thành `Unknown`. Snapshot đang ở trạng thái chuyển tiếp được chuẩn hóa khi khởi động: UAV còn trên không chuyển sang `Holding`, UAV dưới đất chuyển sang `Standby`; vị trí, độ cao và pin gần nhất vẫn được giữ lại. Khi tích hợp UA thật, cơ chế này phải được thay bằng bước đối soát trạng thái từ UA.
 
 Simulator dùng khóa riêng cho từng UAV trong toàn bộ thời gian thực thi một command. Request command tiếp theo của cùng UAV phải chờ command trước kết thúc rồi mới được kiểm tra và tiếp nhận; các UAV khác vẫn hoạt động song song. Mission dài hạn không giữ khóa suốt chuyến bay để IOC vẫn có thể gửi lệnh can thiệp. `HOLD`/`RESUME` là interrupt command nên có đường khóa riêng, cho phép tạm dừng cả một RTH đang chạy mà không chờ RTH kết thúc.
+
+## RTH và kiểm tra tuyến về
+
+RTH thủ công giữ UAV tại chỗ trong khi kiểm tra tuyến từ vị trí hiện tại về Home Dock.
+Planner dùng chung nguồn Cesium terrain, OSM Buildings, hành lang ngang và ngưỡng clearance
+với mission preflight. Nó thử tuyến thẳng, nâng độ cao để vượt địa hình/công trình trong
+giới hạn `Preflight:MaximumReturnHomeAltitudeMeters`, rồi thử hành lang vòng hai phía
+ở khoảng lệch 50/150/300 m, giới hạn bởi `Preflight:MaximumReturnHomeDetourMeters`.
+Simulator lên độ cao đã kiểm tra tại chỗ trước khi bay qua các điểm của tuyến về.
+
+Mission hiện tại chỉ bị abort sau khi tìm được tuyến đạt kiểm tra. Nếu dữ liệu thiếu,
+quá hạn 30 giây, cột leo/hạ cánh không xác thực được hoặc không có ứng viên đạt kiểm tra,
+command RTH báo `Failed`, UAV giữ vị trí và có thể thử RTH lại. Live Monitor hiển thị
+trạng thái/kết quả command. Đường về tự động cuối mission cũng đi qua planner này;
+RESUME một RTH sau HOLD sẽ kiểm tra và lập lại đoạn còn lại trước khi bay tiếp.
+
+Đây là tìm kiếm hữu hạn trên dữ liệu hiện có, không phải bộ tránh va chạm được chứng nhận.
+Cao độ ellipsoid của Home Dock phải đúng để kiểm tra cột hạ cánh; seed demo hiện dùng
+giá trị 0 nên có thể cần hiệu chỉnh trước khi dùng dữ liệu địa hình thật.
+OSM không bảo đảm có đủ dây điện, cây, cần cẩu hay vật cản mới; tích hợp UA thật cần
+giới hạn bay, dữ liệu vật cản và cơ chế failsafe của thiết bị.
 
 ## Chạy media gateway
 

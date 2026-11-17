@@ -13,6 +13,8 @@ public sealed class PreflightOptions
     public double TerrainSampleSpacingMeters { get; init; } = 50;
     public int MaximumTerrainSamples { get; init; } = 2000;
     public double ReturnToHomeAltitudeMeters { get; init; } = 60;
+    public double MaximumReturnHomeAltitudeMeters { get; init; } = 500;
+    public double MaximumReturnHomeDetourMeters { get; init; } = 300;
     public double ReturnToHomeSpeedMetersPerSecond { get; init; } = 12.5;
     public double ObstacleSampleSpacingMeters { get; init; } = 5;
     public double ObstacleHorizontalBufferMeters { get; init; } = 5;

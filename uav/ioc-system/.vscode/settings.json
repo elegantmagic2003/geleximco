@@ -1,0 +1,17 @@
+{
+  "dotnet.defaultSolution": "Ioc.slnx",
+  "typescript.tsdk": "web/node_modules/typescript/lib",
+  "typescript.enablePromptUseWorkspaceTsdk": true,
+  "files.watcherExclude": {
+    "**/bin/**": true,
+    "**/obj/**": true,
+    "**/web/dist/**": true,
+    "**/web/node_modules/**": true
+  },
+  "search.exclude": {
+    "**/bin": true,
+    "**/obj": true,
+    "web/dist": true,
+    "web/node_modules": true
+  }
+}

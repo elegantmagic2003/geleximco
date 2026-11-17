@@ -201,6 +201,7 @@ export interface MissionWaypointInput {
 }
 
 export interface MissionWaypoint extends MissionWaypointInput {
+  id: string;
   sequence: number;
 }
 
@@ -227,6 +228,7 @@ export interface MissionDefinition {
 }
 
 export interface MissionExecution {
+  livePlan?: ExecutionRouteState;
   id: string;
   missionDefinitionId: string;
   missionDefinitionVersion: number;
@@ -244,6 +246,16 @@ export interface MissionExecution {
   completedAt?: string;
   failureCode?: string;
   failureMessage?: string;
+}
+
+export interface ExecutionRouteState {
+  revision: number;
+  waypoints: MissionWaypoint[];
+  completedWaypointIds: string[];
+  currentWaypointId?: string;
+  phase: string;
+  observedSeconds: number;
+  changes: { revision: number; idempotencyKey: string; appliedAt: string; waypoints: MissionWaypoint[] }[];
 }
 
 export interface StartMissionResult {

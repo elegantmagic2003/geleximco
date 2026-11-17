@@ -40,6 +40,8 @@ builder.Services.AddSingleton<ITrafficAlertService, DatabaseTrafficAlertService>
 builder.Services.AddSingleton<IVehicleCommandStore, DatabaseVehicleCommandStore>();
 builder.Services.AddSingleton<ISimulatorStateStore, DatabaseSimulatorStateStore>();
 builder.Services.AddSingleton<SimulatedUaGateway>();
+builder.Services.AddTransient<IReturnHomeRoutePlanner, ReturnHomeRoutePlanner>();
+builder.Services.AddTransient<IExecutionRoutePreflight, ExecutionRoutePreflight>();
 builder.Services.AddSingleton<IUaGateway>(provider => provider.GetRequiredService<SimulatedUaGateway>());
 builder.Services.AddHostedService(provider => provider.GetRequiredService<SimulatedUaGateway>());
 builder.Services.AddSingleton<IMissionService, DatabaseMissionService>();

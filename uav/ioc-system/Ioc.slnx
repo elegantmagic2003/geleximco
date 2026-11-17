@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Ioc.Api/Ioc.Api.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Ioc.Api.Tests/Ioc.Api.Tests.csproj" />
+  </Folder>
+</Solution>

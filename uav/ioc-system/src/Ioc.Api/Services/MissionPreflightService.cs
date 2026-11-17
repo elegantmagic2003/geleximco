@@ -145,7 +145,7 @@ public sealed class MissionPreflightService(
                     route.Select(item => item.Position).ToArray(), cancellationToken);
                 terrainSampleCount = elevations.Count;
                 var clearances = CalculateClearances(
-                    route, elevations, _options.ReturnToHomeAltitudeMeters);
+                    route, elevations, _options.ReturnToHomeAltitudeMeters, dock.EllipsoidHeightMeters);
                 minimumClearance = clearances.Min();
                 AddCheck(checks, "TERRAIN_CLEARANCE", "Terrain clearance",
                     minimumClearance + 0.01 >= _options.MinimumTerrainClearanceMeters,
@@ -174,17 +174,14 @@ public sealed class MissionPreflightService(
                 var obstacleRoute = BuildTerrainRoute(
                     mission, dock, _options.ObstacleSampleSpacingMeters);
                 var positions = obstacleRoute.Select(item => item.Position).ToArray();
-                var elevations = await terrain.SampleAsync(positions, cancellationToken);
-                var obstacleProfile = await obstacles.SampleBuildingsAsync(
-                    positions,
-                    _options.ObstacleHorizontalBufferMeters,
-                    cancellationToken);
+                var (elevations, obstacleProfile) = await FlightCorridorPreflight.SampleAsync(
+                    terrain, obstacles, positions, _options.ObstacleHorizontalBufferMeters, cancellationToken);
                 if (obstacleProfile.Samples.Count != obstacleRoute.Count)
                     throw new InvalidOperationException("Obstacle provider returned an incomplete route profile.");
 
                 mappedObstacleCount = obstacleProfile.ObstacleCount;
                 var flightHeights = CalculateFlightHeights(
-                    obstacleRoute, elevations, _options.ReturnToHomeAltitudeMeters);
+                    obstacleRoute, elevations, _options.ReturnToHomeAltitudeMeters, dock.EllipsoidHeightMeters);
                 var buildingClearances = obstacleProfile.Samples
                     .Select((sample, index) => new
                     {
@@ -356,9 +353,9 @@ public sealed class MissionPreflightService(
     private static IReadOnlyList<double> CalculateClearances(
         IReadOnlyList<RouteSample> route,
         IReadOnlyList<TerrainElevationSample> elevations,
-        double returnToHomeAltitudeMeters)
+        double returnToHomeAltitudeMeters, double homeEllipsoidHeight)
     {
-        var flightHeights = CalculateFlightHeights(route, elevations, returnToHomeAltitudeMeters);
+        var flightHeights = CalculateFlightHeights(route, elevations, returnToHomeAltitudeMeters, homeEllipsoidHeight);
         return flightHeights
             .Select((height, index) => height - elevations[index].EllipsoidHeightMeters)
             .ToArray();
@@ -367,13 +364,13 @@ public sealed class MissionPreflightService(
     private static IReadOnlyList<double> CalculateFlightHeights(
         IReadOnlyList<RouteSample> route,
         IReadOnlyList<TerrainElevationSample> elevations,
-        double returnToHomeAltitudeMeters)
+        double returnToHomeAltitudeMeters, double homeEllipsoidHeight)
     {
         if (route.Count != elevations.Count)
             throw new InvalidOperationException("Terrain provider returned an incomplete route profile.");
 
         var flightHeights = new double[route.Count];
-        var homeTerrainHeight = elevations[0].EllipsoidHeightMeters;
+        var homeTerrainHeight = homeEllipsoidHeight;
         for (var index = 0; index < route.Count; index++)
         {
             var sample = route[index];

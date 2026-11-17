@@ -196,6 +196,9 @@ namespace Ioc.Api.Persistence.Migrations
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)");
 
+                    b.Property<string>("LivePlanJson")
+                        .HasColumnType("jsonb");
+
                     b.Property<Guid>("MissionDefinitionId")
                         .HasColumnType("uuid");
 

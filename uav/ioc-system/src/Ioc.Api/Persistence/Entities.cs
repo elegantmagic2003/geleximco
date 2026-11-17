@@ -72,6 +72,7 @@ public sealed class MissionWaypointEntity
 
 public sealed class MissionExecutionEntity
 {
+    public string? LivePlanJson { get; set; }
     public Guid Id { get; set; }
     public Guid MissionDefinitionId { get; set; }
     public int MissionDefinitionVersion { get; set; }

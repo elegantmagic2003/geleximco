@@ -51,7 +51,7 @@ public sealed class InMemoryMissionExecutionService : IMissionExecutionService
                 definition.Type,
                 definition.VehicleId,
                 definition.HomeDockId,
-                definition.Waypoints.Select(waypoint => waypoint with { }).ToArray(),
+                definition.Waypoints.Select(waypoint => waypoint with { Id = Guid.NewGuid() }).ToArray(),
                 MissionExecutionStatus.Created,
                 null,
                 null,
@@ -121,6 +121,14 @@ public sealed class InMemoryMissionExecutionService : IMissionExecutionService
             FailureMessage = failureMessage,
             CompletedAt = DateTimeOffset.UtcNow,
             UpdatedAt = DateTimeOffset.UtcNow
+        });
+
+    public MissionExecution SaveLivePlan(Guid executionId, int expectedRevision, ExecutionRouteState plan, MissionExecutionStatus? status = null) =>
+        Update(executionId, current =>
+        {
+            if ((current.LivePlan?.Revision ?? 1) != expectedRevision || TerminalStatuses.Contains(current.Status))
+                throw new InvalidOperationException("Execution plan changed or ended. Reload before editing.");
+            return current with { LivePlan = plan, Status = status ?? current.Status, UpdatedAt = DateTimeOffset.UtcNow };
         });
 
     private MissionExecution Update(

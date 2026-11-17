@@ -98,6 +98,18 @@ export async function getMissions(vehicleId?: string): Promise<MissionDefinition
   return readJson(await fetch(`/api/missions${query}`));
 }
 
+export async function getMissionExecution(id: string): Promise<MissionExecution> {
+  return readJson(await fetch(`/api/mission-executions/${encodeURIComponent(id)}`));
+}
+
+export async function amendExecution(id: string, expectedRevision: number, waypoints: import("./types").MissionWaypoint[],
+  idempotencyKey: string = crypto.randomUUID()): Promise<MissionExecution> {
+  return readJson(await fetch(`/api/mission-executions/${encodeURIComponent(id)}/route`, {
+    method: "PUT", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ expectedRevision, idempotencyKey, waypoints }),
+  }));
+}
+
 export async function validateMission(request: SaveMissionDefinitionRequest): Promise<MissionValidationResult> {
   return readJson(await fetch("/api/missions/validate", {
     method: "POST",

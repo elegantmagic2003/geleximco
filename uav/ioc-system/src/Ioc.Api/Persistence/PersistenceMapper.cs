@@ -1,4 +1,5 @@
 using Ioc.Api.Domain;
+using System.Text.Json;
 using NetTopologySuite.Geometries;
 
 namespace Ioc.Api.Persistence;
@@ -23,7 +24,7 @@ internal static class PersistenceMapper
             item.AltitudeMeters,
             item.AltitudeReference,
             item.SpeedMetersPerSecond,
-            item.HoldSeconds)).ToArray(),
+            item.HoldSeconds, item.Id)).ToArray(),
         entity.EstimatedDistanceMeters,
         entity.EstimatedDurationSeconds,
         entity.CreatedAt,
@@ -43,7 +44,7 @@ internal static class PersistenceMapper
             item.AltitudeMeters,
             item.AltitudeReference,
             item.SpeedMetersPerSecond,
-            item.HoldSeconds)).ToArray(),
+            item.HoldSeconds, item.Id)).ToArray(),
         entity.Status,
         entity.CommandId,
         entity.CurrentWaypointSequence,
@@ -53,7 +54,10 @@ internal static class PersistenceMapper
         entity.StartedAt,
         entity.CompletedAt,
         entity.FailureCode,
-        entity.FailureMessage);
+        entity.FailureMessage)
+    {
+        LivePlan = entity.LivePlanJson is null ? null : JsonSerializer.Deserialize<ExecutionRouteState>(entity.LivePlanJson)
+    };
 
     public static VehicleCommand ToDomain(this VehicleCommandEntity entity) => new(
         entity.Id,

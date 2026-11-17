@@ -15,4 +15,5 @@ public interface IMissionExecutionService
         int? currentWaypointSequence = null,
         double? progressPercent = null);
     MissionExecution Fail(Guid executionId, string failureCode, string failureMessage);
+    MissionExecution SaveLivePlan(Guid executionId, int expectedRevision, ExecutionRouteState plan, MissionExecutionStatus? status = null);
 }

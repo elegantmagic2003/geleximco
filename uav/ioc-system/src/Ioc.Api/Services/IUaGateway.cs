@@ -4,6 +4,9 @@ namespace Ioc.Api.Services;
 
 public interface IUaGateway
 {
+    ExecutionRouteState? GetExecutionPlan(Guid executionId) => null;
+    Task<MissionExecution> AmendExecutionAsync(Guid executionId, AmendExecutionRequest request,
+        CancellationToken cancellationToken) => throw new NotSupportedException("Live mission amendments are not supported by this gateway.");
     IReadOnlyCollection<VehicleSummary> GetVehicles();
     VehicleSummary? GetVehicle(string vehicleId);
     VehicleTelemetry? GetTelemetry(string vehicleId);

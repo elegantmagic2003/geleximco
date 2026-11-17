@@ -8,20 +8,27 @@ public static class MissionExecutionEndpoints
     public static IEndpointRouteBuilder MapMissionExecutionEndpoints(this IEndpointRouteBuilder endpoints)
     {
         var executions = endpoints.MapGroup("/api/mission-executions");
-        executions.MapGet("/", (string? vehicleId, IMissionExecutionService service) =>
-            Results.Ok(service.GetExecutions(vehicleId)));
-        executions.MapGet("/{executionId:guid}", (Guid executionId, IMissionExecutionService service) =>
-            Results.Ok(EndpointResults.Require(
-                service.GetExecution(executionId),
-                $"Mission execution '{executionId}' was not found.")));
+        executions.MapGet("/", (string? vehicleId, IMissionExecutionService service, IUaGateway gateway) =>
+            Results.Ok(service.GetExecutions(vehicleId).Select(execution =>
+                execution.Status is MissionExecutionStatus.Executing or MissionExecutionStatus.Paused
+                    ? execution with { LivePlan = gateway.GetExecutionPlan(execution.Id) }
+                    : execution)));
+        executions.MapGet("/{executionId:guid}", (Guid executionId, IMissionExecutionService service, IUaGateway gateway) =>
+        {
+            var execution = EndpointResults.Require(service.GetExecution(executionId), $"Mission execution '{executionId}' was not found.");
+            return Results.Ok(execution with { LivePlan = gateway.GetExecutionPlan(executionId) });
+        });
+        executions.MapPut("/{executionId:guid}/route", async (Guid executionId, AmendExecutionRequest request,
+            IUaGateway gateway, CancellationToken cancellationToken) =>
+            Results.Ok(await gateway.AmendExecutionAsync(executionId, request, cancellationToken)));
 
         var vehicles = endpoints.MapGroup("/api/vehicles/{vehicleId}");
         vehicles.MapGet("/active-mission-execution", (
             string vehicleId,
-            IMissionExecutionService service) =>
+            IMissionExecutionService service, IUaGateway gateway) =>
         {
             var execution = service.GetActiveExecution(vehicleId);
-            return execution is null ? Results.NoContent() : Results.Ok(execution);
+            return execution is null ? Results.NoContent() : Results.Ok(execution with { LivePlan = gateway.GetExecutionPlan(execution.Id) });
         });
         vehicles.MapPost("/missions/start", StartMissionAsync);
 

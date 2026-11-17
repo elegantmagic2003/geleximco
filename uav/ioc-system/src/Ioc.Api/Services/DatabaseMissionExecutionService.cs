@@ -1,4 +1,5 @@
 using Ioc.Api.Domain;
+using System.Text.Json;
 using Ioc.Api.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -129,6 +130,17 @@ public sealed class DatabaseMissionExecutionService(
             entity.FailureMessage = failureMessage;
             entity.CompletedAt = now;
             entity.UpdatedAt = now;
+        });
+
+    public MissionExecution SaveLivePlan(Guid executionId, int expectedRevision, ExecutionRouteState plan, MissionExecutionStatus? status = null) =>
+        Update(executionId, entity =>
+        {
+            var previous = entity.LivePlanJson is null ? null : JsonSerializer.Deserialize<ExecutionRouteState>(entity.LivePlanJson);
+            if ((previous?.Revision ?? 1) != expectedRevision || TerminalStatuses.Contains(entity.Status))
+                throw new InvalidOperationException("Execution plan changed or ended. Reload before editing.");
+            entity.LivePlanJson = JsonSerializer.Serialize(plan);
+            entity.Status = status ?? entity.Status;
+            entity.UpdatedAt = DateTimeOffset.UtcNow;
         });
 
     private MissionExecution Update(Guid executionId, Action<MissionExecutionEntity> change)

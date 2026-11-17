@@ -1,0 +1,70 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "IOC: Infrastructure",
+      "type": "process",
+      "command": "docker",
+      "args": ["compose", "up", "-d", "--wait"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "IOC: Backend",
+      "type": "process",
+      "command": "dotnet",
+      "args": ["watch", "--project", "src/Ioc.Api", "run"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "dependsOn": "IOC: Infrastructure",
+      "problemMatcher": "$msCompile"
+    },
+    {
+      "label": "IOC: Frontend",
+      "type": "process",
+      "command": "npm",
+      "windows": { "command": "npm.cmd" },
+      "args": ["run", "dev", "--", "--host", "127.0.0.1"],
+      "options": { "cwd": "${workspaceFolder}/web" },
+      "problemMatcher": []
+    },
+    {
+      "label": "IOC: Start development",
+      "dependsOn": ["IOC: Backend", "IOC: Frontend"],
+      "dependsOrder": "parallel",
+      "problemMatcher": []
+    },
+    {
+      "label": "IOC: Build backend",
+      "type": "process",
+      "command": "dotnet",
+      "args": ["build", "src/Ioc.Api/Ioc.Api.csproj"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": "$msCompile"
+    },
+    {
+      "label": "IOC: Build frontend",
+      "type": "process",
+      "command": "npm",
+      "windows": { "command": "npm.cmd" },
+      "args": ["run", "build"],
+      "options": { "cwd": "${workspaceFolder}/web" },
+      "problemMatcher": []
+    },
+    {
+      "label": "IOC: Build",
+      "dependsOn": ["IOC: Build backend", "IOC: Build frontend"],
+      "dependsOrder": "parallel",
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": []
+    },
+    {
+      "label": "IOC: Test backend",
+      "type": "process",
+      "command": "dotnet",
+      "args": ["test", "tests/Ioc.Api.Tests/Ioc.Api.Tests.csproj"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "group": "test",
+      "problemMatcher": "$msCompile"
+    }
+  ]
+}

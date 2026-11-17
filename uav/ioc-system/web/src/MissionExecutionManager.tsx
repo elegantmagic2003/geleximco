@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { getMissionExecutions } from "./api";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Link } from "react-router-dom";
+import { amendExecution, getMissionExecutions } from "./api";
 import type { MissionExecution, MissionExecutionStatus, VehicleSummary } from "./types";
 
 const activeStatuses = new Set<MissionExecutionStatus>([
@@ -34,6 +35,8 @@ export default function MissionExecutionManager({ vehicles }: { vehicles: Vehicl
   const [executions, setExecutions] = useState<MissionExecution[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const deletingRef = useRef(false);
 
   const load = useCallback(async () => {
     try {
@@ -53,6 +56,16 @@ export default function MissionExecutionManager({ vehicles }: { vehicles: Vehicl
   }, [load]);
 
   const selected = executions.find((item) => item.id === selectedId) ?? executions[0];
+  const deleteWaypoint = async (waypointId: string) => {
+    if (!selected?.livePlan || deletingRef.current || !window.confirm("Xóa waypoint khỏi chuyến bay này? UAV sẽ tạm giữ vị trí để kiểm tra khả năng bay trước khi áp dụng.")) return;
+    deletingRef.current = true; setDeletingId(waypointId); setError(null);
+    try {
+      await amendExecution(selected.id, selected.livePlan.revision,
+        selected.livePlan.waypoints.filter(point => point.id !== waypointId).map((point, index) => ({ ...point, sequence: index + 1 })));
+      await load();
+    } catch (reason) { setError(reason instanceof Error ? reason.message : "Không thể xóa waypoint"); }
+    finally { deletingRef.current = false; setDeletingId(null); }
+  };
   const counts = useMemo(() => ({
     total: executions.length,
     active: executions.filter((item) => activeStatuses.has(item.status)).length,
@@ -106,7 +119,7 @@ export default function MissionExecutionManager({ vehicles }: { vehicles: Vehicl
                     <tr
                       key={execution.id}
                       className={execution.id === selected?.id ? "selected" : ""}
-                      onClick={() => setSelectedId(execution.id)}
+                      onClick={() => { if (!deletingRef.current) setSelectedId(execution.id); }}
                     >
                       <td>{shortId(execution.id)}</td>
                       <td>{execution.vehicleId}</td>
@@ -143,6 +156,20 @@ export default function MissionExecutionManager({ vehicles }: { vehicles: Vehicl
                 <div><dt>Completed</dt><dd>{formatTime(selected.completedAt)}</dd></div>
                 <div><dt>Command</dt><dd>{selected.commandId ? shortId(selected.commandId) : "--"}</dd></div>
               </dl>
+              {activeStatuses.has(selected.status) && <div className="execution-live-waypoints">
+                <Link className="secondary-action" to={`/missions?vehicleId=${encodeURIComponent(selected.vehicleId)}&executionId=${selected.id}`}>Chỉnh tuyến trên GIS</Link>
+                <p>Execution revision {selected.livePlan?.revision ?? "--"} · Xóa điểm cũng phải kiểm tra tuyến, vật cản và pin.</p>
+                {(selected.livePlan?.waypoints ?? selected.waypointSnapshot).map(point => {
+                  const completed = selected.livePlan?.completedWaypointIds.includes(point.id);
+                  const canDelete = selected.livePlan && ["Executing", "Paused"].includes(selected.status) && selected.livePlan.phase !== "Returning" && !completed;
+                  return <div className="execution-waypoint-row" key={point.id}>
+                    <span>Waypoint {point.sequence} · {completed ? "Đã hoàn thành" : point.id === selected.livePlan?.currentWaypointId ? "Đang thực hiện" : "Chưa thực hiện"} · {point.holdSeconds}s</span>
+                    <button className="secondary-action" disabled={!canDelete || deletingId !== null} onClick={() => void deleteWaypoint(point.id)}>
+                      {deletingId === point.id ? "Đang kiểm tra…" : `Xóa waypoint ${point.sequence}`}
+                    </button>
+                  </div>;
+                })}
+              </div>}
               {(selected.failureCode || selected.failureMessage) && (
                 <div className="execution-error">
                   <strong>{selected.failureCode ?? "EXECUTION_FAILED"}</strong>

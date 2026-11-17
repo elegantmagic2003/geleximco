@@ -106,6 +106,7 @@ public sealed class IocDbContext(DbContextOptions<IocDbContext> options) : DbCon
 
         modelBuilder.Entity<MissionExecutionEntity>(entity =>
         {
+            entity.Property(item => item.LivePlanJson).HasColumnType("jsonb");
             entity.ToTable("mission_executions");
             entity.HasKey(item => item.Id);
             entity.Property(item => item.Type).HasConversion<string>().HasMaxLength(32);

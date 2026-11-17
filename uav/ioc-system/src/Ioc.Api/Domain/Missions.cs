@@ -45,7 +45,8 @@ public sealed record MissionWaypoint(
     double AltitudeMeters,
     AltitudeReference AltitudeReference,
     double SpeedMetersPerSecond,
-    int HoldSeconds);
+    int HoldSeconds,
+    Guid Id = default);
 
 public sealed record SaveMissionDefinitionRequest(
     string Name,
@@ -84,7 +85,20 @@ public sealed record MissionExecution(
     DateTimeOffset? StartedAt,
     DateTimeOffset? CompletedAt,
     string? FailureCode,
-    string? FailureMessage);
+    string? FailureMessage)
+{
+    public ExecutionRouteState? LivePlan { get; init; }
+}
+
+public sealed record ExecutionPlanChange(int Revision, string IdempotencyKey, DateTimeOffset AppliedAt,
+    IReadOnlyList<MissionWaypoint> Waypoints);
+
+public sealed record ExecutionRouteState(int Revision, IReadOnlyList<MissionWaypoint> Waypoints,
+    IReadOnlyList<Guid> CompletedWaypointIds, Guid? CurrentWaypointId, string Phase,
+    double ObservedSeconds, IReadOnlyList<ExecutionPlanChange> Changes);
+
+public sealed record AmendExecutionRequest(int ExpectedRevision, string IdempotencyKey,
+    IReadOnlyList<MissionWaypoint> Waypoints);
 
 public sealed record MissionValidationResult(
     bool IsValid,
