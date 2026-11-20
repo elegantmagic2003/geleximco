@@ -162,7 +162,7 @@ app.MapMissionEndpoints();
 app.MapMissionExecutionEndpoints();
 app.MapBuildingDataEndpoints();
 
-app.MapHub<TelemetryHub>("/hubs/telemetry", options => options.CloseOnAuthenticationExpiration = true);
+app.MapHub<TelemetryHub>("/hubs/telemetry", options => options.CloseOnAuthenticationExpiration = true).RequireAuthorization(Permissions.DevicesRead);
 
 app.Run();
 

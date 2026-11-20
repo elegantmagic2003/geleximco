@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { Marker, type Map as MapLibreMap, type GeoJSONSource, type MapMouseEvent } from "maplibre-gl";
 import { amendExecution } from "./api";
+import { useAuth } from "./app/AuthContext";
 import type { DockSummary, MissionExecution, MissionWaypoint, VehicleTelemetry } from "./types";
 
 export default function ExecutionRouteEditor({ execution, map, telemetry, home, onApplied }: {
   execution: MissionExecution | null; map: MapLibreMap | null; telemetry?: VehicleTelemetry; home?: DockSummary;
   onApplied: (execution: MissionExecution) => void;
 }) {
+  const { can } = useAuth();
   const [editing, setEditing] = useState(false);
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState<MissionWaypoint[]>([]);
@@ -20,7 +22,7 @@ export default function ExecutionRouteEditor({ execution, map, telemetry, home, 
   const completed = plan?.completedWaypointIds ?? [];
   const points = editing ? draft : plan?.waypoints ?? execution?.waypointSnapshot ?? [];
   const stale = editing && (execution?.id !== baseExecutionId || plan?.revision !== baseRevision);
-  const editable = Boolean(plan && ["Executing", "Paused"].includes(execution?.status ?? "") && plan.phase !== "Returning");
+  const editable = can("executions.amend") && Boolean(plan && ["Executing", "Paused"].includes(execution?.status ?? "") && plan.phase !== "Returning");
 
   useEffect(() => {
     if (!map || !editing || !adding || pending || stale || !editable) return;

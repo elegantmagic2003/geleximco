@@ -92,6 +92,23 @@ public sealed class DatabaseBuildingDataTests
         new(factory, new(new HttpClient(handler, false), Options.Create(new OsmBuildingsOptions())), new Terrain(failTerrain),
             Options.Create(Config), Options.Create(new OsmBuildingsOptions()), NullLogger<BuildingDataSynchronizer>.Instance);
 
+    [PostgisFact]
+    public async Task A_route_does_not_require_unrelated_tiles_between_its_samples_but_missing_required_tiles_still_block()
+    {
+        var factory = await Factory.Create();
+        GeoCoordinate[] samples = [new(10.0015, 100.0015), new(10.0115, 100.0115)];
+        var required = BuildingDataGrid.ForSamples(samples, 5);
+        await using (var db = factory.CreateDbContext())
+        {
+            db.BuildingDatasetTiles.AddRange(required.Select(t => new BuildingDatasetTile { Id = t.Id, Bounds = t.Bounds.Polygon, SyncedAt = DateTimeOffset.UtcNow, SourceXml = "<osm/>" }));
+            await db.SaveChangesAsync();
+        }
+        var data = new DatabaseBuildingData(factory, Options.Create(Config));
+        Assert.Equal(2, (await data.SampleBuildingsAsync(samples, 5)).Samples.Count);
+        await using (var db = factory.CreateDbContext()) await db.BuildingDatasetTiles.Where(t => t.Id == required[0].Id).ExecuteDeleteAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => data.SampleBuildingsAsync(samples, 5));
+    }
+
     private sealed class Terrain(bool fail, double height = 100) : ITerrainElevationProvider
     {
         public Task<IReadOnlyList<TerrainElevationSample>> SampleAsync(IReadOnlyList<GeoCoordinate> positions, CancellationToken cancellationToken = default) =>

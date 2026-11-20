@@ -40,6 +40,25 @@ Seq bền vững `logs/seq-buffer*` (giới hạn 50 MB) nếu Seq tạm dừng.
 log truy vấn/lỗi EF Core của API đi vào Seq. Không ghi request body, bearer token hay
 query string vào request log. Xem [tài liệu Seq](https://datalust.co/docs/getting-started).
 
+## Đăng nhập và phân quyền
+
+Tài khoản thuộc nhiều nhóm; quyền hiệu lực là hợp các quyền trong các nhóm. Quyền được lưu bằng Identity role claims trong PostgreSQL. Nhóm mặc định: `Viewer` (giám sát), `IncidentOperator` (tác nghiệp cảnh báo), `Planner` (quản lý tuyến), `FlightOperator` (điều hành bay) và `Admin` (toàn bộ quyền). `Planner + IncidentOperator` có thể thiết kế tuyến và xử lý cảnh báo nhưng không được bắt đầu chuyến bay nếu chưa có quyền `missions.start`.
+
+API kiểm tra permission theo thao tác, gồm `missions.write`, `missions.assign`, `missions.start`, `executions.amend`, từng lệnh `commands.hold/resume/rth/land`, `accounts.manage`, `groups.manage` và `audit.read`. Endpoint mới chưa gán policy sẽ bị chặn mặc định. SignalR yêu cầu `devices.read`; sự kiện lịch sử lệnh chỉ gửi cho người có `commands.read`. Giao diện dùng `permissions` từ `/api/auth/me` để hiển thị màn hình và cho phép thao tác. Quyền thao tác vẫn phải kết hợp trạng thái thiết bị và preflight.
+
+Tạo Admin đầu tiên bằng cấu hình ngoài repository, rồi khởi động API:
+
+```powershell
+dotnet user-secrets set --project src/Ioc.Api "BootstrapAdmin:UserName" "admin"
+dotnet user-secrets set --project src/Ioc.Api "BootstrapAdmin:Password" "<mat-khau-rieng-12-128-ky-tu>"
+```
+
+API chỉ tạo Admin nếu chưa có Admin hoạt động; cấu hình bootstrap không đặt lại mật khẩu hoặc tự nâng quyền tài khoản đã tồn tại. Mật khẩu dùng ASP.NET Core Identity; đăng nhập sai 5 lần khóa tạm 15 phút và endpoint login giới hạn theo IP. Phiên cookie HttpOnly có thời hạn 8 giờ, các thao tác API cần CSRF token từ `/api/auth/csrf`. Môi trường Production dùng HTTPS. Không có tài khoản/mật khẩu mặc định trong code.
+
+Màn `Tài khoản` quản lý tài khoản và gán nhiều nhóm, màn `Nhóm quyền` tạo/sửa các tập quyền; `Admin` luôn giữ toàn bộ quyền. Đổi nhóm/quyền, khóa tài khoản, đổi mật khẩu hoặc đăng xuất sẽ thu hồi phiên cũ và ngắt kết nối realtime. Luôn giữ ít nhất một Admin hoạt động. Tài khoản tự đổi mật khẩu ở trang cá nhân. Nhật ký thao tác lưu trong `audit_events`, không lưu mật khẩu, token hay request body.
+
+Các nghiệp vụ quản trị nằm trong khu vực `/admin` với menu riêng: `/admin/accounts` (tài khoản), `/admin/groups` (nhóm quyền), `/admin/audit` (nhật ký). Khu vực này không khởi tạo dữ liệu vận hành hoặc kết nối telemetry. Mỗi mục vẫn kiểm tra permission tương ứng; `/admin` mở mục đầu tiên được cấp quyền. Trang cá nhân và đổi mật khẩu dùng `/profile` cho mọi người dùng. Các đường dẫn cũ `/accounts`, `/groups` chuyển tiếp sang địa chỉ quản trị tương ứng.
+
 ## Phạm vi hiện tại
 
 - Hiển thị danh sách nhiều UAV và Dock từ API, không hardcode thiết bị trên frontend.
@@ -252,7 +271,9 @@ Backend lấy mẫu cao độ ellipsoid dọc tuyến, mặc định mỗi `50 m
 
 ### Dữ liệu công trình lưu trong PostGIS
 
-`BuildingDataSyncWorker` đồng bộ vùng `BuildingData:South/West/North/East` mỗi 24 giờ từ OSM Map API, có gzip. Vùng mặc định là khu vực bốn Dock demo: 20.980–21.000° N, 105.845–105.870° E. Mỗi đợt chia thành các ô 0.005° để tránh giới hạn kích thước của nguồn, nên **một đợt/ngày gồm nhiều HTTP request**, không phải một request duy nhất. Timeout `OsmBuildings:RequestTimeoutSeconds` mặc định 30 giây chỉ áp dụng cho tác vụ đồng bộ.
+`BuildingDataSyncWorker` đồng bộ mỗi 24 giờ từ OSM Map API, có gzip. Vùng mặc định gồm đường trục Pháp Vân–Cầu Giẽ tới nút Đại Xuyên trong `Data/phap-van-cau-gie.geojson`, hành lang mỗi bên `CorridorBufferMeters = 1000 m`, và vùng Dock demo trong `AdditionalAreas`. GeoJSON ghi nguồn OSM/OSRM, ngày lấy và phạm vi sử dụng; đây là đường xác định vùng đồng bộ, không phải tuyến bay. Vùng gồm 313 ô, không tải toàn bộ hình chữ nhật bao quanh cao tốc. `South/West/North/East` giới hạn vùng truy vấn mặc định; bỏ `CorridorGeoJson` nếu muốn đồng bộ toàn bộ hình chữ nhật đó.
+
+Mỗi đợt chia thành các ô 0.005° để tránh giới hạn kích thước của nguồn, nên **một đợt/ngày gồm nhiều HTTP request**, không phải một request duy nhất. Timeout `OsmBuildings:RequestTimeoutSeconds` mặc định 30 giây chỉ áp dụng cho tác vụ đồng bộ.
 
 `stored_buildings` lưu footprint PostGIS, chiều cao, cờ ước lượng và cao độ mặt đất ellipsoid lấy từ terrain thực tế. `building_dataset_tiles` lưu vùng phủ, thời điểm đồng bộ/thử tải, lỗi gần nhất và bản OSM dùng chọn điểm đáp. Thay dữ liệu mỗi ô trong một transaction; tải lỗi giữ bản hoàn chỉnh trước đó. Thời điểm đã thử được lưu DB, restart API không tải lại các ô đã thử trong 24 giờ. Nếu API tắt thì tác vụ chạy bù khi khởi động lại. Đồng bộ thủ công để tải lần đầu hoặc thử lại ngay:
 
@@ -260,9 +281,9 @@ Backend lấy mẫu cao độ ellipsoid dọc tuyến, mặc định mỗi `50 m
 dotnet run --project src/Ioc.Api -- --sync-building-data
 ```
 
-Lệnh này áp dụng migration và đồng bộ dữ liệu, không khởi động simulator. Các tiến trình đồng bộ dùng chung khóa PostgreSQL để tránh chạy chồng. Thiếu vùng phủ hoặc dữ liệu quá `BuildingData:MaximumAgeHours` (mặc định 48 giờ) sẽ chặn kiểm tra bay với thông báo rõ ràng; không tự gọi nguồn ngoài và không coi vùng thiếu dữ liệu là không có vật cản. Ô đã đồng bộ thành công nhưng không có công trình vẫn là vùng phủ hợp lệ.
+Lệnh này áp dụng migration và đồng bộ dữ liệu, không khởi động simulator. Các tiến trình đồng bộ dùng chung khóa PostgreSQL để tránh chạy chồng. Kiểm tra bay yêu cầu các ô chứa điểm lấy mẫu và buffer an toàn dọc hành trình, không yêu cầu các ô không liên quan bên trong hình chữ nhật bao quanh tuyến. Thiếu ô cần thiết hoặc dữ liệu quá `BuildingData:MaximumAgeHours` (mặc định 48 giờ) vẫn chặn kiểm tra bay; không tự gọi nguồn ngoài và không coi vùng thiếu dữ liệu là không có vật cản. Ô đã đồng bộ thành công nhưng không có công trình vẫn là vùng phủ hợp lệ.
 
-GIS 2D/3D lấy cùng dữ liệu qua `GET /api/gis/buildings`, bật/tắt bằng nút `Công trình DB`; giao diện hiển thị thời gian đồng bộ và cảnh báo thiếu/quá hạn dữ liệu. API nhận thêm `south/west/north/east` nếu cần truy vấn một vùng nhỏ. Nền bản đồ, ảnh Google và Cesium terrain vẫn dùng nhà cung cấp tương ứng; dữ liệu công trình đã được tách khỏi các nguồn hiển thị đó.
+GIS 2D/3D lấy cùng dữ liệu qua `GET /api/gis/buildings`, bật/tắt bằng nút `Công trình DB`; giao diện hiển thị thời gian đồng bộ và cảnh báo thiếu/quá hạn dữ liệu. Truy vấn không có bounds trả dữ liệu của hành lang cấu hình và các vùng bổ sung; `complete` chỉ nói về các ô đó, kèm `requiredTiles`/`synchronizedTiles`. API nhận thêm đủ bốn tham số `south/west/north/east` nếu cần truy vấn một vùng chữ nhật nhỏ. Nền bản đồ, ảnh Google và Cesium terrain vẫn dùng nhà cung cấp tương ứng; dữ liệu công trình đã được tách khỏi các nguồn hiển thị đó.
 
 Kiểm thử PostGIS dùng database riêng có `_e2e_` trong tên: đặt biến `IOC_TEST_DATABASE` thành connection string của database đó rồi chạy `dotnet test`. Không đặt biến này thành database ứng dụng.
 
@@ -270,10 +291,12 @@ Pin được dự tính từ thời gian bay còn lại do telemetry cung cấp,
 
 Backend mặc định chạy tại `http://localhost:5080`.
 
-Trong môi trường Development có thể đưa toàn bộ UAV/Dock simulator về seed ban đầu mà không xóa lịch sử mission/command:
+Trong môi trường Development, tài khoản có `system.manage` có thể đưa UAV/Dock simulator về seed ban đầu mà không xóa lịch sử mission/command. Gọi bằng phiên đăng nhập hợp lệ và CSRF token:
 
-```powershell
-Invoke-RestMethod -Method Post http://localhost:5080/api/dev/simulator/reset
+```http
+POST /api/dev/simulator/reset
+X-CSRF-TOKEN: <token từ GET /api/auth/csrf>
+Cookie: <cookie phiên đăng nhập>
 ```
 
 Chạy test backend:

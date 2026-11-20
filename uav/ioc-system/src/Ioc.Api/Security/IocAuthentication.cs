@@ -36,8 +36,7 @@ public static class IocAuthentication
             options.Events.OnRedirectToAccessDenied = context => { context.Response.StatusCode = 403; return Task.CompletedTask; };
         });
         services.Configure<SecurityStampValidatorOptions>(o => o.ValidationInterval = TimeSpan.Zero);
-        services.AddAuthorization(options => options.FallbackPolicy = new AuthorizationPolicyBuilder()
-            .RequireAuthenticatedUser().RequireRole(Admin).Build());
+        services.AddAuthorization(Permissions.Configure);
         services.AddAntiforgery(options =>
         {
             options.HeaderName = "X-CSRF-TOKEN";
@@ -64,7 +63,17 @@ public static class IocAuthentication
         await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(479201135)");
         var roles = scope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole<Guid>>>();
         var users = scope.ServiceProvider.GetRequiredService<UserManager<IocAccount>>();
-        if (!await roles.RoleExistsAsync(Admin)) Ensure(await roles.CreateAsync(new(Admin) { Id = Guid.NewGuid() }));
+        foreach (var (name, permissions) in Permissions.Defaults)
+        {
+            var group = await roles.FindByNameAsync(name);
+            var created = group is null;
+            if (created) { group = new(name) { Id = Guid.NewGuid() }; Ensure(await roles.CreateAsync(group)); }
+            if (created || name == Admin)
+            {
+                var existing = (await roles.GetClaimsAsync(group!)).Where(c => c.Type == Permissions.Claim).Select(c => c.Value).ToHashSet();
+                foreach (var permission in permissions.Except(existing)) Ensure(await roles.AddClaimAsync(group!, new(Permissions.Claim, permission)));
+            }
+        }
         if (!(await users.GetUsersInRoleAsync(Admin)).Any(u => u.Enabled))
         {
             var name = configuration["BootstrapAdmin:UserName"] ?? "admin";

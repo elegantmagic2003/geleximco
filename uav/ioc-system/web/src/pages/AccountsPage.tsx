@@ -1,29 +1,25 @@
 import { useEffect, useState } from "react";
 import { readJson } from "../api";
 import { useAuth, type Account } from "../app/AuthContext";
-import { apiFetch, resetCsrf } from "../lib/apiFetch";
+import { apiFetch } from "../lib/apiFetch";
 
-interface AuditEvent { id: number; actorName: string | null; method: string; path: string; statusCode: number; timestamp: string; traceId: string }
 const empty = { userName: "", displayName: "", password: "", enabled: true, groups: ["Admin"] as string[] };
 
 export default function AccountsPage() {
   const { account } = useAuth();
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [groups, setGroups] = useState<string[]>([]);
-  const [audit, setAudit] = useState<AuditEvent[]>([]);
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState(empty);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
-  const [passwords, setPasswords] = useState({ currentPassword: "", newPassword: "" });
   const load = async () => {
-    const [users, roles, events] = await Promise.all([
+    const [users, roles] = await Promise.all([
       apiFetch("/api/admin/accounts").then(readJson<Account[]>),
       apiFetch("/api/admin/groups").then(readJson<string[]>),
-      apiFetch("/api/admin/audit").then(readJson<AuditEvent[]>),
     ]);
-    setAccounts(users); setGroups(roles); setAudit(events);
+    setAccounts(users); setGroups(roles);
   };
   useEffect(() => { void load().catch(reason => setError(String(reason))); }, []);
   const submit = async () => {
@@ -39,7 +35,7 @@ export default function AccountsPage() {
     finally { setPending(false); setDraft(d => ({ ...d, password: "" })); }
   };
   return <section className="accounts-page">
-    <h2>Tài khoản & quyền truy cập</h2>
+    <h2>Tài khoản</h2>
     {error && <p className="auth-error" role="alert">{error}</p>}{message && <p role="status">{message}</p>}
     <div className="account-columns">
       <div className="panel account-panel"><h3>Danh sách tài khoản</h3>
@@ -60,18 +56,5 @@ export default function AccountsPage() {
         {editing && <button type="button" onClick={() => { setEditing(null); setDraft(empty); }}>Hủy chỉnh sửa</button>}
       </form>
     </div>
-    <form className="panel account-panel auth-card" onSubmit={e => {
-      e.preventDefault(); setPending(true); setError(null); setMessage(null);
-      void apiFetch("/api/auth/password", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(passwords) })
-        .then(async response => { if (!response.ok) await readJson(response); resetCsrf(); setMessage("Đã đổi mật khẩu và thu hồi các phiên đăng nhập cũ."); setPasswords({ currentPassword: "", newPassword: "" }); })
-        .catch(reason => setError(String(reason))).finally(() => setPending(false));
-    }}><h3>Đổi mật khẩu của bạn</h3>
-      <label>Mật khẩu hiện tại<input type="password" autoComplete="current-password" maxLength={128} required value={passwords.currentPassword} onChange={e => setPasswords(p => ({ ...p, currentPassword: e.target.value }))} /></label>
-      <label>Mật khẩu mới<input type="password" autoComplete="new-password" required minLength={12} maxLength={128} value={passwords.newPassword} onChange={e => setPasswords(p => ({ ...p, newPassword: e.target.value }))} /></label>
-      <button disabled={pending}>Đổi mật khẩu</button>
-    </form>
-    <div className="panel account-panel"><h3>Nhật ký thao tác gần đây</h3><table><thead><tr><th>Thời gian</th><th>Người thao tác</th><th>Thao tác</th><th>Kết quả</th></tr></thead><tbody>
-      {audit.map(event => <tr key={event.id}><td>{new Date(event.timestamp).toLocaleString("vi-VN")}</td><td>{event.actorName ?? "Chưa đăng nhập"}</td><td title={event.traceId}>{event.method} {event.path}</td><td>{event.statusCode || "Chờ xác nhận"}</td></tr>)}
-    </tbody></table></div>
   </section>;
 }

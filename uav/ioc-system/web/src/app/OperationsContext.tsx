@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import * as signalR from "@microsoft/signalr";
+import { useAuth } from "./AuthContext";
 import {
   getCommands,
   getDocks,
@@ -40,6 +41,7 @@ type OperationsContextValue = {
 const OperationsContext = createContext<OperationsContextValue | null>(null);
 
 export function OperationsProvider({ children }: { children: ReactNode }) {
+  const { can } = useAuth();
   const [vehicles, setVehicles] = useState<VehicleSummary[]>([]);
   const [docks, setDocks] = useState<DockSummary[]>([]);
   const [vehicleTelemetry, setVehicleTelemetry] = useState<Record<string, VehicleTelemetry>>({});
@@ -56,10 +58,11 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const refreshInventory = useCallback(async () => {
+    if (!can("devices.read")) return;
     const [nextVehicles, nextDocks, nextCommands] = await Promise.all([
       getVehicles(),
       getDocks(),
-      getCommands(),
+      can("commands.read") ? getCommands() : Promise.resolve([]),
     ]);
     const [vehicleSnapshots, dockSnapshots] = await Promise.all([
       Promise.all(nextVehicles.map((vehicle) => getTelemetry(vehicle.id))),
@@ -71,9 +74,10 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
     setCommands(nextCommands);
     setVehicleTelemetry(Object.fromEntries(vehicleSnapshots.map((item) => [item.vehicleId, item])));
     setDockTelemetry(Object.fromEntries(dockSnapshots.map((item) => [item.dockId, item])));
-  }, []);
+  }, [can]);
 
   useEffect(() => {
+    if (!can("devices.read")) return;
     let cancelled = false;
 
     void refreshInventory().catch((reason: unknown) => {
@@ -143,7 +147,7 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
       cancelled = true;
       void connection.stop().catch(() => undefined);
     };
-  }, [refreshInventory, upsertCommand]);
+  }, [can, refreshInventory, upsertCommand]);
 
   const value = useMemo<OperationsContextValue>(() => ({
     vehicles,

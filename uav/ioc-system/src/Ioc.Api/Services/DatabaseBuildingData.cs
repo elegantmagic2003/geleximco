@@ -17,6 +17,11 @@ public sealed class DatabaseBuildingData(IDbContextFactory<IocDbContext> context
     public async Task<IReadOnlyList<BuildingDatasetTile>> CoverageAsync(BuildingDataBounds bounds, bool requireFresh, CancellationToken ct)
     {
         var ids = BuildingDataGrid.Tiles(bounds).Select(t => t.Id).ToArray();
+        return await CoverageAsync(ids, requireFresh, ct);
+    }
+
+    public async Task<IReadOnlyList<BuildingDatasetTile>> CoverageAsync(string[] ids, bool requireFresh, CancellationToken ct)
+    {
         await using var db = await contexts.CreateDbContextAsync(ct);
         var tiles = await db.BuildingDatasetTiles.AsNoTracking().Where(t => ids.Contains(t.Id))
             .Select(t => new BuildingDatasetTile { Id = t.Id, Bounds = t.Bounds, SyncedAt = t.SyncedAt, AttemptedAt = t.AttemptedAt, LastError = t.LastError }).ToArrayAsync(ct);
@@ -27,13 +32,13 @@ public sealed class DatabaseBuildingData(IDbContextFactory<IocDbContext> context
         return tiles;
     }
 
-    public async Task<IReadOnlyList<StoredBuilding>> BuildingsAsync(BuildingDataBounds bounds, CancellationToken ct)
+    public async Task<IReadOnlyList<StoredBuilding>> BuildingsAsync(BuildingDataBounds bounds, CancellationToken ct, string[]? tileIds = null)
     {
         await using var db = await contexts.CreateDbContextAsync(ct);
         var envelope = bounds.Polygon;
         var rows = await (from building in db.StoredBuildings.AsNoTracking()
             join tile in db.BuildingDatasetTiles on building.TileId equals tile.Id
-            where building.Footprint.Intersects(envelope)
+            where building.Footprint.Intersects(envelope) && (tileIds == null || tileIds.Contains(building.TileId))
             select new { Building = building, tile.SyncedAt }).ToArrayAsync(ct);
         return rows.GroupBy(r => r.Building.OsmId).Select(g => g.OrderByDescending(r => r.SyncedAt).First().Building).ToArray();
     }
@@ -42,8 +47,9 @@ public sealed class DatabaseBuildingData(IDbContextFactory<IocDbContext> context
     {
         if (positions.Count == 0) return new("PostGIS / OpenStreetMap", DateTimeOffset.UtcNow, 0, []);
         var bounds = BuildingDataBounds.Around(positions, Math.Max(1, horizontalBufferMeters));
-        var tiles = await CoverageAsync(bounds, true, cancellationToken);
-        var buildings = await BuildingsAsync(bounds, cancellationToken);
+        var ids = BuildingDataGrid.ForSamples(positions, horizontalBufferMeters).Select(t => t.Id).ToArray();
+        var tiles = await CoverageAsync(ids, true, cancellationToken);
+        var buildings = await BuildingsAsync(bounds, cancellationToken, ids);
         var samples = positions.Select(p =>
         {
             var nearby = buildings.Where(b => DistanceMeters(p, b.Footprint) <= horizontalBufferMeters).ToArray();

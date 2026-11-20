@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { amendExecution, getMissionExecutions } from "./api";
+import { useAuth } from "./app/AuthContext";
 import type { MissionExecution, MissionExecutionStatus, VehicleSummary } from "./types";
 
 const activeStatuses = new Set<MissionExecutionStatus>([
@@ -31,6 +32,7 @@ function shortId(value: string) {
 }
 
 export default function MissionExecutionManager({ vehicles }: { vehicles: VehicleSummary[] }) {
+  const { can } = useAuth();
   const [vehicleId, setVehicleId] = useState("");
   const [executions, setExecutions] = useState<MissionExecution[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -161,7 +163,7 @@ export default function MissionExecutionManager({ vehicles }: { vehicles: Vehicl
                 <p>Execution revision {selected.livePlan?.revision ?? "--"} · Xóa điểm cũng phải kiểm tra tuyến, vật cản và pin.</p>
                 {(selected.livePlan?.waypoints ?? selected.waypointSnapshot).map(point => {
                   const completed = selected.livePlan?.completedWaypointIds.includes(point.id);
-                  const canDelete = selected.livePlan && ["Executing", "Paused"].includes(selected.status) && selected.livePlan.phase !== "Returning" && !completed;
+                  const canDelete = can("executions.amend") && selected.livePlan && ["Executing", "Paused"].includes(selected.status) && selected.livePlan.phase !== "Returning" && !completed;
                   return <div className="execution-waypoint-row" key={point.id}>
                     <span>Waypoint {point.sequence} · {completed ? "Đã hoàn thành" : point.id === selected.livePlan?.currentWaypointId ? "Đang thực hiện" : "Chưa thực hiện"} · {point.holdSeconds}s</span>
                     <button className="secondary-action" disabled={!canDelete || deletingId !== null} onClick={() => void deleteWaypoint(point.id)}>

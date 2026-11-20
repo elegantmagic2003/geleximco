@@ -21,7 +21,11 @@ public sealed class AuditEvent
     public DateTimeOffset Timestamp { get; set; }
 }
 
-public sealed record AccountView(Guid Id, string UserName, string DisplayName, bool Enabled, IReadOnlyList<string> Groups);
+public sealed record AccountView(Guid Id, string UserName, string DisplayName, bool Enabled, IReadOnlyList<string> Groups)
+{
+    public string[] Permissions { get; init; } = [];
+}
+public sealed record GroupRequest(string Name, string[] Permissions);
 public sealed record LoginRequest(string UserName, string Password);
 public sealed record CreateAccountRequest(string UserName, string DisplayName, string Password, string[] Groups);
 public sealed record UpdateAccountRequest(string DisplayName, bool Enabled, string[] Groups);

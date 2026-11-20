@@ -1,3 +1,4 @@
+import { useAuth } from "../app/AuthContext";
 import { useEffect, useMemo, useState } from "react";
 import { useOperations } from "../app/OperationsContext";
 import { DockDetail, VehicleDetail } from "../components/DeviceDetails";
@@ -8,6 +9,7 @@ import type { MissionDefinition } from "../types";
 type Selection = { kind: "vehicle" | "dock"; id: string };
 
 export default function DevicesPage() {
+  const { can } = useAuth();
   const {
     vehicles,
     docks,
@@ -35,11 +37,11 @@ export default function DevicesPage() {
   const selectedDockTelemetry = selectedDock ? dockTelemetry[selectedDock.id] : undefined;
 
   useEffect(() => {
-    if (!selectedVehicle) return;
+    if (!selectedVehicle || !can("missions.read")) return;
     void getActiveMission(selectedVehicle.id)
       .then((mission) => setActiveMissions((current) => ({ ...current, [selectedVehicle.id]: mission })))
       .catch((reason: Error) => setError(reason.message));
-  }, [selectedVehicle?.id, setError]);
+  }, [selectedVehicle?.id, setError, can]);
 
   const counts = useMemo(() => ({
     total: vehicles.length + docks.length,

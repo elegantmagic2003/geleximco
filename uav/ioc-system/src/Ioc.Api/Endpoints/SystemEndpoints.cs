@@ -1,4 +1,5 @@
 using Ioc.Api.Services;
+using Ioc.Api.Security;
 
 namespace Ioc.Api.Endpoints;
 
@@ -22,7 +23,7 @@ public static class SystemEndpoints
             {
                 await simulator.ResetAsync(cancellationToken);
                 return Results.Ok(new { status = "reset", timestamp = DateTimeOffset.UtcNow });
-            });
+            }).RequireAuthorization(Permissions.SystemManage);
         }
 
         return endpoints;

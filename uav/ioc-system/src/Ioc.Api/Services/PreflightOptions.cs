@@ -55,4 +55,7 @@ public sealed class BuildingDataOptions
     public double North { get; init; } = 21.000;
     public double East { get; init; } = 105.870;
     public double MaximumAgeHours { get; init; } = 48;
+    public string? CorridorGeoJson { get; init; }
+    public double CorridorBufferMeters { get; init; } = 1000;
+    public BuildingDataBounds[] AdditionalAreas { get; init; } = [];
 }

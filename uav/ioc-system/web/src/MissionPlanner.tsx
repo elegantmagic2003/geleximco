@@ -1,3 +1,4 @@
+import { useAuth } from "./app/AuthContext";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
@@ -96,6 +97,7 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
   docks: DockSummary[];
   vehicleTelemetry: Record<string, VehicleTelemetry>;
 }) {
+  const { can } = useAuth();
   const onlineVehicles = useMemo(() => vehicles.filter((vehicle) => vehicle.online), [vehicles]);
   const [vehicleId, setVehicleId] = useState(() => new URLSearchParams(window.location.search).get("vehicleId") ?? "");
   const [activeExecution, setActiveExecution] = useState<MissionExecution | null>(null);
@@ -175,10 +177,10 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
   const requestedExecutionId = new URLSearchParams(window.location.search).get("executionId");
   const mismatchedExecutionLink = Boolean(requestedExecutionId && activeExecution && requestedExecutionId !== activeExecution.id && viewChoice?.vehicleId !== vehicleId);
   const busy = saving || deleting || settingActive || starting !== null;
-  const isReadOnly = liveMode || busy || Boolean(selectedMission && selectedMission.status !== "Draft");
+  const isReadOnly = !can("missions.write") || liveMode || busy || Boolean(selectedMission && selectedMission.status !== "Draft");
   const hasRunningExecution = activeExecution?.vehicleId === vehicleId &&
     !["Completed", "Cancelled", "Failed", "Aborted"].includes(activeExecution.status);
-  const canStartMission = Boolean(selectedVehicle?.online && matchesAssignedRoute &&
+  const canStartMission = Boolean(can("missions.start") && can("missions.preflight") && selectedVehicle?.online && matchesAssignedRoute &&
     validation?.isValid && !hasRunningExecution &&
     ["Docked", "Charging", "Standby"].includes(selectedVehicle.flightState));
   const startHint = !selectedMission ? "Lưu tuyến mới rồi gắn cho UAV để bắt đầu."
@@ -818,7 +820,7 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
             {!liveMode && <div className="map-mode-toggle">
               <button className={!addMode && !alertCreateMode && !manualAlertDraft ? "active" : ""} onClick={() => { setAddMode(false); setAlertCreateMode(false); }}>Theo dõi</button>
               <button disabled={isReadOnly || mapViewMode === "3d"} className={addMode ? "active" : ""} onClick={() => { setAddMode(true); setAlertCreateMode(false); }}>+ Waypoint</button>
-              <button disabled={mapViewMode === "3d"} className={alertCreateMode || manualAlertDraft ? "active alert-mode" : "alert-mode"} onClick={beginManualAlert}>+ Cảnh báo</button>
+              <button disabled={!can("alerts.write") || mapViewMode === "3d"} className={alertCreateMode || manualAlertDraft ? "active alert-mode" : "alert-mode"} onClick={beginManualAlert}>+ Cảnh báo</button>
             </div>}
           </div>
           {mapViewMode === "2d" ? (
@@ -899,7 +901,7 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
                 <div><dt>Hướng / làn</dt><dd>{[selectedAlert.direction, selectedAlert.lane].filter(Boolean).join(" · ") || "--"}</dd></div>
                 <div><dt>Nguồn</dt><dd>{selectedAlert.sourceId ?? selectedAlert.sourceType}</dd></div>
               </dl>
-              <button disabled={busy} className="create-incident-route" onClick={() => createIncidentResponseRoute(selectedAlert)}>Tạo tuyến xử lý sự cố</button>
+              <button disabled={!can("missions.write") || busy} className="create-incident-route" onClick={() => createIncidentResponseRoute(selectedAlert)}>Tạo tuyến xử lý sự cố</button>
             </article>
           )}
           <div className="map-instruction">
@@ -978,8 +980,8 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
           </div>}
           <div className="mission-actions">
             <button className="save-mission" disabled={isReadOnly || !hasUnsavedChanges || !validation?.isValid} onClick={() => void save()}>{saving ? "Đang lưu..." : missionId ? "Lưu thay đổi tuyến" : "Lưu tuyến mới"}</button>
-            <button className="secondary-action delete-mission" disabled={!missionId || busy || selectedMission?.status === "Active"} title={selectedMission?.status === "Active" ? "Gỡ tuyến khỏi UAV trước khi xóa" : undefined} onClick={() => void deleteRoute()}>{deleting ? "Đang xóa..." : "Xóa tuyến"}</button>
-            <button className="start-mission" disabled={busy || !selectedMission || (selectedMission.status === "Draft" && (hasUnsavedChanges || !validation?.isValid))} onClick={() => void setAsActiveRoute()}>{settingActive ? "Đang cập nhật…" : selectedMission?.status === "Active" ? "Gỡ tuyến khỏi UAV" : selectedMission?.status === "Inactive" ? "Chuyển về bản nháp" : "Gắn tuyến cho UAV"}</button>
+            <button className="secondary-action delete-mission" disabled={!can("missions.delete") || !missionId || busy || selectedMission?.status === "Active"} title={selectedMission?.status === "Active" ? "Gỡ tuyến khỏi UAV trước khi xóa" : undefined} onClick={() => void deleteRoute()}>{deleting ? "Đang xóa..." : "Xóa tuyến"}</button>
+            <button className="start-mission" disabled={!can("missions.assign") || busy || !selectedMission || (selectedMission.status === "Draft" && (hasUnsavedChanges || !validation?.isValid))} onClick={() => void setAsActiveRoute()}>{settingActive ? "Đang cập nhật…" : selectedMission?.status === "Active" ? "Gỡ tuyến khỏi UAV" : selectedMission?.status === "Inactive" ? "Chuyển về bản nháp" : "Gắn tuyến cho UAV"}</button>
             <button className="save-mission" disabled={busy || !canStartMission} title={startHint} onClick={() => void beginMission()}>
               {starting === "PREFLIGHT" ? "Đang kiểm tra khả năng bay…" : starting === "START_MISSION" ? "Đang bắt đầu…" : "Bắt đầu nhiệm vụ"}
             </button>

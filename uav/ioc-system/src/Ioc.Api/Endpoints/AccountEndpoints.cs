@@ -28,13 +28,13 @@ public static class AccountEndpoints
             if (!result.Succeeded) return Results.Json(new { detail = "Tên đăng nhập hoặc mật khẩu không đúng, hoặc tài khoản đang bị khóa." }, statusCode: 401);
             await signIn.SignInAsync(account!, isPersistent: false);
             context.User = await signIn.CreateUserPrincipalAsync(account!);
-            return Results.Ok(await View(account!, users));
+            return Results.Ok(await View(account!, users, context.User));
         }).AllowAnonymous().RequireRateLimiting("login");
         var signedIn = new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build();
         auth.MapGet("/me", async (ClaimsPrincipal principal, UserManager<IocAccount> users, HttpContext context) =>
         {
             context.Response.Headers.CacheControl = "no-store";
-            return Results.Ok(await View((await users.GetUserAsync(principal))!, users));
+            return Results.Ok(await View((await users.GetUserAsync(principal))!, users, principal));
         }).RequireAuthorization(signedIn);
         auth.MapPost("/logout", async (ClaimsPrincipal principal, UserManager<IocAccount> users, SignInManager<IocAccount> signIn, AccountConnections connections) =>
         {
@@ -55,14 +55,14 @@ public static class AccountEndpoints
             return Results.NoContent();
         }).RequireAuthorization(signedIn);
 
-        var admin = endpoints.MapGroup("/api/admin").RequireAuthorization(new AuthorizationPolicyBuilder().RequireAuthenticatedUser().RequireRole(IocAuthentication.Admin).Build());
-        admin.MapGet("/groups", async (RoleManager<IdentityRole<Guid>> roles) => Results.Ok(await roles.Roles.OrderBy(r => r.Name).Select(r => r.Name).ToArrayAsync()));
+        var admin = endpoints.MapGroup("/api/admin");
+        admin.MapGet("/groups", async (RoleManager<IdentityRole<Guid>> roles) => Results.Ok(await roles.Roles.OrderBy(r => r.Name).Select(r => r.Name).ToArrayAsync())).RequireAuthorization(Permissions.AccountsManage);
         admin.MapGet("/accounts", async (UserManager<IocAccount> users) =>
         {
             var result = new List<AccountView>();
             foreach (var account in await users.Users.OrderBy(u => u.UserName).ToArrayAsync()) result.Add(await View(account, users));
             return Results.Ok(result);
-        });
+        }).RequireAuthorization(Permissions.AccountsManage);
         admin.MapPost("/accounts", async (CreateAccountRequest request, UserManager<IocAccount> users, RoleManager<IdentityRole<Guid>> roles, IocDbContext db) =>
         {
             await Validate(request.DisplayName, request.Groups, roles);
@@ -74,7 +74,7 @@ public static class AccountEndpoints
             IocAuthentication.Ensure(await users.AddToRolesAsync(account, request.Groups));
             await transaction.CommitAsync();
             return Results.Created($"/api/admin/accounts/{account.Id}", await View(account, users));
-        });
+        }).RequireAuthorization(Permissions.AccountsManage);
         admin.MapPut("/accounts/{id:guid}", async (Guid id, UpdateAccountRequest request, UserManager<IocAccount> users, RoleManager<IdentityRole<Guid>> roles, IocDbContext db, AccountConnections connections) =>
         {
             await Validate(request.DisplayName, request.Groups, roles);
@@ -93,13 +93,55 @@ public static class AccountEndpoints
             await transaction.CommitAsync();
             connections.Revoke(id);
             return Results.Ok(await View(account, users));
-        });
-        admin.MapGet("/audit", async (IocDbContext db) => Results.Ok(await db.AuditEvents.AsNoTracking().OrderByDescending(e => e.Id).Take(100).ToArrayAsync()));
+        }).RequireAuthorization(Permissions.AccountsManage);
+        admin.MapGet("/audit", async (IocDbContext db) => Results.Ok(await db.AuditEvents.AsNoTracking().OrderByDescending(e => e.Id).Take(100).ToArrayAsync())).RequireAuthorization(Permissions.AuditRead);
+        admin.MapGet("/permissions", () => Results.Ok(Permissions.All)).RequireAuthorization(Permissions.GroupsManage);
+        admin.MapGet("/group-permissions", async (RoleManager<IdentityRole<Guid>> roles) =>
+        {
+            var result = new List<GroupRequest>();
+            foreach (var role in await roles.Roles.OrderBy(r => r.Name).ToArrayAsync())
+                result.Add(new(role.Name!, (await roles.GetClaimsAsync(role)).Where(c => c.Type == Permissions.Claim).Select(c => c.Value).Order().ToArray()));
+            return Results.Ok(result);
+        }).RequireAuthorization(Permissions.GroupsManage);
+        admin.MapPost("/group-permissions", async (GroupRequest request, RoleManager<IdentityRole<Guid>> roles, IocDbContext db) =>
+        {
+            ValidatePermissions(request);
+            await using var transaction = await db.Database.BeginTransactionAsync();
+            var group = new IdentityRole<Guid>(request.Name.Trim()) { Id = Guid.NewGuid() };
+            IocAuthentication.Ensure(await roles.CreateAsync(group));
+            foreach (var permission in request.Permissions) IocAuthentication.Ensure(await roles.AddClaimAsync(group, new(Permissions.Claim, permission)));
+            await transaction.CommitAsync();
+            return Results.Created($"/api/admin/group-permissions/{Uri.EscapeDataString(group.Name!)}", request);
+        }).RequireAuthorization(Permissions.GroupsManage);
+        admin.MapPut("/group-permissions/{name}", async (string name, GroupRequest request, RoleManager<IdentityRole<Guid>> roles, UserManager<IocAccount> users, IocDbContext db, AccountConnections connections) =>
+        {
+            ValidatePermissions(request);
+            if (!string.Equals(name, request.Name, StringComparison.Ordinal)) throw new ArgumentException("Không đổi tên nhóm khi cập nhật quyền.");
+            await using var transaction = await db.Database.BeginTransactionAsync();
+            await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(479201135)");
+            var group = await roles.FindByNameAsync(name) ?? throw new KeyNotFoundException("Không tìm thấy nhóm quyền.");
+            if (group.Name == IocAuthentication.Admin && !request.Permissions.Order().SequenceEqual(Permissions.All.Order()))
+                throw new InvalidOperationException("Nhóm Admin phải giữ toàn bộ quyền.");
+            foreach (var claim in (await roles.GetClaimsAsync(group)).Where(c => c.Type == Permissions.Claim)) IocAuthentication.Ensure(await roles.RemoveClaimAsync(group, claim));
+            foreach (var permission in request.Permissions) IocAuthentication.Ensure(await roles.AddClaimAsync(group, new(Permissions.Claim, permission)));
+            var members = await users.GetUsersInRoleAsync(group.Name!);
+            foreach (var user in members) IocAuthentication.Ensure(await users.UpdateSecurityStampAsync(user));
+            await transaction.CommitAsync();
+            foreach (var user in members) connections.Revoke(user.Id);
+            return Results.Ok(request);
+        }).RequireAuthorization(Permissions.GroupsManage);
         return endpoints;
     }
 
-    private static async Task<AccountView> View(IocAccount account, UserManager<IocAccount> users) =>
-        new(account.Id, account.UserName!, account.DisplayName, account.Enabled, (await users.GetRolesAsync(account)).Order().ToArray());
+    private static async Task<AccountView> View(IocAccount account, UserManager<IocAccount> users, ClaimsPrincipal? principal = null) =>
+        new(account.Id, account.UserName!, account.DisplayName, account.Enabled, (await users.GetRolesAsync(account)).Order().ToArray()) { Permissions = principal?.GetPermissions() ?? [] };
+
+    private static void ValidatePermissions(GroupRequest request)
+    {
+        if (string.IsNullOrWhiteSpace(request.Name) || request.Name.Length > 64 || request.Permissions is null || request.Permissions.Length > Permissions.All.Length ||
+            request.Permissions.Distinct().Count() != request.Permissions.Length || request.Permissions.Except(Permissions.All).Any())
+            throw new ArgumentException("Tên nhóm hoặc danh sách quyền không hợp lệ.");
+    }
 
     private static async Task Validate(string name, string[] groups, RoleManager<IdentityRole<Guid>> roles)
     {

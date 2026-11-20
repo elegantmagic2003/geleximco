@@ -37,6 +37,27 @@
 .auth-card fieldset { border: 1px solid var(--line-strong); padding: 12px; }
 .auth-card legend { font-size: 12px; color: var(--muted); }
 .account-signout { font-size: 11px; }
+.admin-header-actions { display: flex; align-items: center; gap: 12px; }
+.account-menu { position: relative; font-size: 12px; }
+.account-menu > summary { display: flex; align-items: center; gap: 14px; padding: 8px 12px; border: 1px solid var(--line-strong); border-radius: 4px; list-style: none; cursor: pointer; }
+.account-menu > summary::-webkit-details-marker { display: none; }
+.account-menu > summary:focus-visible { outline: 2px solid var(--cyan); outline-offset: 3px; }
+.account-menu-panel { position: absolute; top: calc(100% + 8px); right: 0; z-index: 100; min-width: 260px; padding: 6px; background: var(--panel); border: 1px solid var(--line-strong); border-radius: 4px; box-shadow: 0 12px 30px rgba(0, 0, 0, .4); }
+.account-menu-panel > a, .account-menu-panel > button { display: block; width: 100%; padding: 12px; color: var(--text); background: transparent; border: 0; text-decoration: none; text-align: left; font-size: 12px; cursor: pointer; }
+.account-menu-panel > a:hover, .account-menu-panel > button:hover { color: var(--cyan); background: var(--panel-hover); }
+.account-menu-panel > .auth-error { margin: 8px 12px; }
+.admin-back { color: var(--cyan); font-size: 12px; text-decoration: none; }
+.admin-workspace { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 20px; padding-top: 20px; }
+.admin-sidebar { align-self: start; padding: 18px 12px; }
+.admin-sidebar h2 { margin: 0 10px 16px; font-size: 14px; }
+.admin-sidebar nav { display: flex; flex-direction: column; gap: 4px; }
+.admin-sidebar a { padding: 12px 10px; color: var(--muted); font-size: 12px; text-decoration: none; border-radius: 4px; }
+.admin-sidebar a:hover, .admin-sidebar a.active { color: var(--cyan); background: rgba(66, 217, 203, .08); }
+.admin-content { min-width: 0; }
+.admin-content .accounts-page { padding-top: 0; }
+.admin-content .accounts-page > h2, .admin-page-heading h2 { margin-top: 0; }
+.admin-page-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+.admin-page-heading h2 { margin-bottom: 0; }
 html { background: var(--bg); }
 body {
   margin: 0;
@@ -77,14 +98,15 @@ button { color: inherit; }
   letter-spacing: .14em;
 }
 .brand h1 { margin: 0; font-size: 19px; letter-spacing: -.02em; }
-.app-navigation { align-self: stretch; display: flex; align-items: stretch; margin-left: 48px; }
-.app-navigation a { position: relative; min-width: 122px; padding: 0 18px; display: grid; place-items: center; color: var(--muted); background: transparent; border: 0; cursor: pointer; text-decoration: none; font-size: 11px; font-weight: 650; }
+.app-navigation { align-self: stretch; display: flex; align-items: stretch; margin-left: 16px; }
+.app-navigation a { position: relative; padding: 0 12px; display: grid; place-items: center; color: var(--muted); background: transparent; border: 0; cursor: pointer; text-decoration: none; font-size: 11px; font-weight: 650; }
 .app-navigation a::after { content: ""; position: absolute; left: 18px; right: 18px; bottom: -1px; height: 2px; background: transparent; }
 .app-navigation a:hover { color: var(--text); }
 .app-navigation a.active { color: var(--cyan); }
 .app-navigation a.active::after { background: var(--cyan); box-shadow: 0 0 12px rgba(66, 217, 203, .45); }
 .route-loading { min-height: 240px; margin-top: 18px; display: grid; place-items: center; color: var(--muted); font-size: 12px; }
 .system-status { display: flex; align-items: center; gap: 11px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+@media (max-width: 1250px) { .system-status > div:last-child, .system-status .header-separator { display: none; } .app-navigation a { padding: 0 8px; } }
 .system-status small { display: block; margin-bottom: 2px; color: var(--muted); font-size: 8px; letter-spacing: .12em; }
 .system-status strong { display: block; font-size: 10px; font-weight: 600; }
 .connection-indicator, .status-dot {

@@ -1,5 +1,6 @@
 using Ioc.Api.Domain;
 using Ioc.Api.Services;
+using Ioc.Api.Security;
 
 namespace Ioc.Api.Endpoints;
 
@@ -7,7 +8,7 @@ public static class TrafficAlertEndpoints
 {
     public static IEndpointRouteBuilder MapTrafficAlertEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        var alerts = endpoints.MapGroup("/api/traffic-alerts");
+        var alerts = endpoints.MapGroup("/api/traffic-alerts").RequireAuthorization(Permissions.AlertsRead);
 
         alerts.MapGet("/", (
             TrafficAlertStatus? status,
@@ -22,15 +23,15 @@ public static class TrafficAlertEndpoints
         {
             var alert = service.Create(request);
             return Results.Created($"/api/traffic-alerts/{alert.Id}", alert);
-        });
+        }).RequireAuthorization(Permissions.AlertsWrite);
         alerts.MapPut("/{alertId:guid}", (
             Guid alertId,
             SaveTrafficAlertRequest request,
-            ITrafficAlertService service) => Results.Ok(service.Update(alertId, request)));
+            ITrafficAlertService service) => Results.Ok(service.Update(alertId, request))).RequireAuthorization(Permissions.AlertsWrite);
         alerts.MapPatch("/{alertId:guid}/status", (
             Guid alertId,
             ChangeTrafficAlertStatusRequest request,
-            ITrafficAlertService service) => Results.Ok(service.ChangeStatus(alertId, request.Status)));
+            ITrafficAlertService service) => Results.Ok(service.ChangeStatus(alertId, request.Status))).RequireAuthorization(Permissions.AlertsResolve);
 
         return endpoints;
     }

@@ -2,10 +2,12 @@ import { Suspense } from "react";
 import { NavLink, Outlet } from "react-router-dom";
 import { useOperations } from "./OperationsContext";
 import { useAuth } from "./AuthContext";
+import AccountActions from "./AccountActions";
+import { operationNavigation } from "./navigation";
 
 export default function AppLayout() {
   const { connectionState, error, setError } = useOperations();
-  const { account, logout } = useAuth();
+  const { can } = useAuth();
 
   return (
     <main className="app-shell">
@@ -18,14 +20,10 @@ export default function AppLayout() {
           </div>
         </div>
         <nav className="app-navigation" aria-label="Điều hướng chính">
-          <NavLink to="/devices">Thiết bị</NavLink>
-          <NavLink to="/monitor">Live Monitor</NavLink>
-          <NavLink to="/missions">GIS & Planner</NavLink>
-          <NavLink to="/executions">Mission Executions</NavLink>
-          {account?.groups.includes("Admin") && <NavLink to="/accounts">Tài khoản</NavLink>}
+          {operationNavigation.filter(item => can(item.permission)).map(item => <NavLink key={item.to} to={item.to}>{item.label}</NavLink>)}
         </nav>
         <div className="system-status">
-          <button className="account-signout" onClick={() => void logout().catch(reason => setError(String(reason)))} title={account?.displayName}>{account?.userName} · Đăng xuất</button>
+          <AccountActions />
           <span className={`connection-indicator ${connectionState === "Trực tuyến" ? "online" : ""}`} />
           <div>
             <small>REALTIME LINK</small>

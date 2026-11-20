@@ -1,5 +1,6 @@
 using Ioc.Api.Domain;
 using Ioc.Api.Services;
+using Ioc.Api.Security;
 
 namespace Ioc.Api.Endpoints;
 
@@ -8,8 +9,8 @@ public static class DeviceEndpoints
     public static IEndpointRouteBuilder MapDeviceEndpoints(this IEndpointRouteBuilder endpoints)
     {
         var api = endpoints.MapGroup("/api");
-        var vehicles = api.MapGroup("/vehicles");
-        var docks = api.MapGroup("/docks");
+        var vehicles = api.MapGroup("/vehicles").RequireAuthorization(Permissions.DevicesRead);
+        var docks = api.MapGroup("/docks").RequireAuthorization(Permissions.DevicesRead);
 
         vehicles.MapGet("/", (IUaGateway gateway) => Results.Ok(gateway.GetVehicles()));
         vehicles.MapGet("/{vehicleId}", (string vehicleId, IUaGateway gateway) =>
@@ -18,9 +19,9 @@ public static class DeviceEndpoints
         vehicles.MapGet("/{vehicleId}/telemetry", (string vehicleId, IUaGateway gateway) =>
             Results.Ok(EndpointResults.Require(
                 gateway.GetTelemetry(vehicleId), $"Telemetry for Vehicle '{vehicleId}' was not found.")));
-        vehicles.MapGet("/{vehicleId}/video-session", GetVideoSessionAsync);
-        vehicles.MapGet("/{vehicleId}/commands/available", (string vehicleId, IUaGateway gateway) =>
-            Results.Ok(gateway.GetAvailableCommands(vehicleId)));
+        vehicles.MapGet("/{vehicleId}/video-session", GetVideoSessionAsync).RequireAuthorization(Permissions.CameraRead);
+        vehicles.MapGet("/{vehicleId}/commands/available", (string vehicleId, IUaGateway gateway, System.Security.Claims.ClaimsPrincipal user) =>
+            Results.Ok(gateway.GetAvailableCommands(vehicleId).Where(c => user.Has(Permissions.Command(c.Type)))));
         vehicles.MapPost("/{vehicleId}/commands", SendCommandAsync);
 
         docks.MapGet("/", (IUaGateway gateway) => Results.Ok(gateway.GetDocks()));
@@ -32,7 +33,7 @@ public static class DeviceEndpoints
                 gateway.GetDockTelemetry(dockId), $"Telemetry for Dock '{dockId}' was not found.")));
 
         api.MapGet("/commands", (string? vehicleId, IUaGateway gateway) =>
-            Results.Ok(gateway.GetCommands(vehicleId)));
+            Results.Ok(gateway.GetCommands(vehicleId))).RequireAuthorization(Permissions.CommandsRead);
 
         return endpoints;
     }
@@ -50,8 +51,11 @@ public static class DeviceEndpoints
         string vehicleId,
         CreateCommandRequest request,
         IUaGateway gateway,
+        HttpContext context,
         CancellationToken cancellationToken)
     {
+        if (string.IsNullOrWhiteSpace(request.Type)) return Results.BadRequest(new { detail = "Command type is required." });
+        if (!context.User.Has(Permissions.Command(request.Type))) return Results.Forbid();
         var command = await gateway.SendCommandAsync(
             vehicleId,
             request.Type,

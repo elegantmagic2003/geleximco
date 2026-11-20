@@ -9,12 +9,12 @@ public sealed record BuildingSyncResult(int Updated, int Failed, int Skipped);
 
 public sealed class BuildingDataSynchronizer(IDbContextFactory<IocDbContext> contexts,
     OsmBuildingDataSource source, ITerrainElevationProvider terrain, IOptions<BuildingDataOptions> options,
-    IOptions<OsmBuildingsOptions> osm, ILogger<BuildingDataSynchronizer> logger)
+    IOptions<OsmBuildingsOptions> osm, ILogger<BuildingDataSynchronizer> logger, IHostEnvironment? environment = null)
 {
     public async Task<BuildingSyncResult> SyncAsync(bool force, CancellationToken ct)
     {
         var config = options.Value;
-        var tiles = BuildingDataGrid.Tiles(new(config.South, config.West, config.North, config.East));
+        var tiles = BuildingDataGrid.Configured(config, environment?.ContentRootPath ?? Directory.GetCurrentDirectory());
         var updated = 0; var failed = 0; var skipped = 0;
         await using var gate = await contexts.CreateDbContextAsync(ct);
         await gate.Database.OpenConnectionAsync(ct);

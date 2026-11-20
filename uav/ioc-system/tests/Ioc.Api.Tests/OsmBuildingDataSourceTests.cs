@@ -88,4 +88,30 @@ public sealed class OsmBuildingDataSourceTests
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) => response(request, cancellationToken);
     }
+
+    [Fact]
+    public void Flight_samples_require_their_own_tiles_instead_of_the_entire_bounding_rectangle()
+    {
+        GeoCoordinate[] samples = [new(20.71, 105.92), new(20.72, 105.91), new(20.73, 105.90)];
+        var required = BuildingDataGrid.ForSamples(samples, 5);
+        var rectangle = BuildingDataGrid.Tiles(BuildingDataBounds.Around(samples, 5));
+        Assert.True(required.Count < rectangle.Count);
+        Assert.Equal(required.Count, required.Select(t => t.Id).Distinct().Count());
+        foreach (var point in samples) Assert.Contains(required, t => t.Bounds.Polygon.Covers(new NetTopologySuite.Geometries.Point(point.Longitude, point.Latitude) { SRID = 4326 }));
+    }
+
+    [Fact]
+    public void Default_operating_corridor_covers_both_highway_ends_and_preserves_demo_docks()
+    {
+        var config = new BuildingDataOptions
+        {
+            CorridorGeoJson = "Data/phap-van-cau-gie.geojson", CorridorBufferMeters = 1000,
+            AdditionalAreas = [new(20.980, 105.845, 21, 105.870)]
+        };
+        var tiles = BuildingDataGrid.Configured(config, AppContext.BaseDirectory);
+        Assert.InRange(tiles.Count, 200, 500);
+        foreach (var point in new[] { new GeoCoordinate(20.9628062, 105.8482446), new GeoCoordinate(20.7035676, 105.9195379), new GeoCoordinate(20.9912, 105.8614) })
+            Assert.Contains(tiles, t => t.Bounds.Polygon.Covers(new NetTopologySuite.Geometries.Point(point.Longitude, point.Latitude) { SRID = 4326 }));
+        Assert.DoesNotContain(tiles, t => t.Bounds.Polygon.Covers(new NetTopologySuite.Geometries.Point(105.84, 20.72) { SRID = 4326 }));
+    }
 }

@@ -10,6 +10,8 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Routing;
 
 namespace Ioc.Api.Tests;
 
@@ -29,6 +31,7 @@ public sealed class AuthenticationTests
         Assert.Equal(HttpStatusCode.BadRequest, (await admin.PostAsJsonAsync("/api/auth/login", new { userName = "auth-test-admin", password = Password })).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await Send(admin, "/api/auth/login", new { userName = "auth-test-admin", password = "wrong-password" })).StatusCode);
         await Login(admin, "auth-test-admin");
+        Assert.Equal(Permissions.All.Order(), (await admin.GetFromJsonAsync<AccountView>("/api/auth/me"))!.Permissions.Order());
         foreach (var path in new[] { "/api/vehicles", "/api/docks", "/api/missions", "/api/commands", "/api/gis/buildings", "/api/admin/accounts" })
             Assert.Equal(HttpStatusCode.OK, (await admin.GetAsync(path)).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await admin.PostAsync("/hubs/telemetry/negotiate?negotiateVersion=1", null)).StatusCode);
@@ -93,6 +96,53 @@ public sealed class AuthenticationTests
         connections.Add("other", Guid.NewGuid().ToString(), () => throw new Exception("Wrong account"));
         connections.Revoke(id); connections.Revoke(id);
         Assert.Equal(2, aborted);
+    }
+
+    [PostgisFact]
+    public async Task Non_admin_groups_combine_permissions_and_group_edits_revoke_stale_sessions()
+    {
+        await using var app = new TestApp();
+        using var admin = app.CreateClient();
+        await Login(admin, "auth-test-admin");
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        async Task<HttpClient> Create(string name, string[] groups)
+        {
+            Assert.Equal(HttpStatusCode.Created, (await Send(admin, "/api/admin/accounts", new { userName = name, displayName = name, password = Password, groups })).StatusCode);
+            var client = app.CreateClient(); await Login(client, name); return client;
+        }
+        using var viewer = await Create("viewer-" + suffix, ["Viewer"]);
+        Assert.Equal(HttpStatusCode.OK, (await viewer.GetAsync("/api/vehicles")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await viewer.GetAsync("/api/gis/buildings")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await viewer.PostAsync("/hubs/telemetry/negotiate?negotiateVersion=1", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await viewer.GetAsync("/api/admin/accounts")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Send(viewer, "/api/missions", new { })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Send(viewer, "/api/vehicles/Q20N-01/commands", new { type = "HOLD", idempotencyKey = suffix })).StatusCode);
+        Assert.Empty((await viewer.GetFromJsonAsync<System.Text.Json.JsonElement[]>("/api/vehicles/Q20N-01/commands/available"))!);
+        using var planner = await Create("planner-" + suffix, ["Planner", "IncidentOperator"]);
+        var principal = (await planner.GetFromJsonAsync<AccountView>("/api/auth/me"))!;
+        Assert.DoesNotContain("Admin", principal.Groups);
+        Assert.Contains(Permissions.MissionsWrite, principal.Permissions);
+        Assert.Contains(Permissions.AlertsWrite, principal.Permissions);
+        Assert.DoesNotContain(Permissions.MissionsStart, principal.Permissions);
+        var response = await Send(planner, "/api/missions", new { name = "Non-admin planned route", vehicleId = "Q20N-01", type = "Patrol", waypoints = new[] { new { latitude = 20.9915, longitude = 105.8614, altitudeMeters = 100 } } });
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Send(planner, "/api/vehicles/Q20N-01/missions/start", new { idempotencyKey = suffix })).StatusCode);
+        using var flight = await Create("flight-" + suffix, ["FlightOperator"]);
+        Assert.Contains(Permissions.MissionsStart, (await flight.GetFromJsonAsync<AccountView>("/api/auth/me"))!.Permissions);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Send(flight, "/api/missions", new { })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send(flight, "/api/vehicles/Q20N-01/commands", new { type = "HOLD", idempotencyKey = suffix })).StatusCode); // Permission passes; grounded UAV rejects HOLD.
+        var custom = "Custom-" + suffix;
+        Assert.Equal(HttpStatusCode.Created, (await Send(admin, "/api/admin/group-permissions", new { name = custom, permissions = new[] { Permissions.DevicesRead } })).StatusCode);
+        using var limited = await Create("limited-" + suffix, [custom]);
+        Assert.Equal(HttpStatusCode.OK, (await limited.GetAsync("/api/vehicles")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await limited.GetAsync("/api/missions")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Send(admin, "/api/admin/group-permissions/" + custom, new { name = custom, permissions = new[] { Permissions.DevicesRead, Permissions.MissionsRead } }, HttpMethod.Put)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await limited.GetAsync("/api/vehicles")).StatusCode);
+        await Login(limited, "limited-" + suffix);
+        Assert.Equal(HttpStatusCode.OK, (await limited.GetAsync("/api/missions")).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(admin, "/api/admin/group-permissions/Admin", new { name = "Admin", permissions = new[] { Permissions.DevicesRead } }, HttpMethod.Put)).StatusCode);
+        foreach (var endpoint in app.Services.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>().Where(e => e.RoutePattern.RawText?.StartsWith("/api") == true))
+            Assert.True(endpoint.Metadata.GetMetadata<IAllowAnonymous>() is not null || endpoint.Metadata.GetOrderedMetadata<IAuthorizeData>().Count > 0, endpoint.RoutePattern.RawText);
     }
 
     [PostgisFact]

@@ -18,6 +18,8 @@ public sealed class TelemetryHub(AccountConnections connections, IDbContextFacto
         var account = await db.Users.AsNoTracking().SingleOrDefaultAsync(a => a.Id == id, Context.ConnectionAborted);
         if (account is not { Enabled: true } || account.SecurityStamp != Context.User?.FindFirstValue(identity.Value.ClaimsIdentity.SecurityStampClaimType))
         { connections.Remove(Context.ConnectionId); Context.Abort(); return; }
+        foreach (var permission in new[] { Permissions.DevicesRead, Permissions.CommandsRead })
+            if (Context.User!.Has(permission)) await Groups.AddToGroupAsync(Context.ConnectionId, permission, Context.ConnectionAborted);
         await base.OnConnectedAsync();
     }
     public override Task OnDisconnectedAsync(Exception? exception)

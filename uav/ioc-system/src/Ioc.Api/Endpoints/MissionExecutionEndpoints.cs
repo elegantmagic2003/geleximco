@@ -1,5 +1,6 @@
 using Ioc.Api.Domain;
 using Ioc.Api.Services;
+using Ioc.Api.Security;
 
 namespace Ioc.Api.Endpoints;
 
@@ -7,7 +8,7 @@ public static class MissionExecutionEndpoints
 {
     public static IEndpointRouteBuilder MapMissionExecutionEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        var executions = endpoints.MapGroup("/api/mission-executions");
+        var executions = endpoints.MapGroup("/api/mission-executions").RequireAuthorization(Permissions.ExecutionsRead);
         executions.MapGet("/", (string? vehicleId, IMissionExecutionService service, IUaGateway gateway) =>
             Results.Ok(service.GetExecutions(vehicleId).Select(execution =>
                 execution.Status is MissionExecutionStatus.Executing or MissionExecutionStatus.Paused
@@ -20,7 +21,7 @@ public static class MissionExecutionEndpoints
         });
         executions.MapPut("/{executionId:guid}/route", async (Guid executionId, AmendExecutionRequest request,
             IUaGateway gateway, CancellationToken cancellationToken) =>
-            Results.Ok(await gateway.AmendExecutionAsync(executionId, request, cancellationToken)));
+            Results.Ok(await gateway.AmendExecutionAsync(executionId, request, cancellationToken))).RequireAuthorization(Permissions.ExecutionsAmend);
 
         var vehicles = endpoints.MapGroup("/api/vehicles/{vehicleId}");
         vehicles.MapGet("/active-mission-execution", (
@@ -29,8 +30,8 @@ public static class MissionExecutionEndpoints
         {
             var execution = service.GetActiveExecution(vehicleId);
             return execution is null ? Results.NoContent() : Results.Ok(execution with { LivePlan = gateway.GetExecutionPlan(execution.Id) });
-        });
-        vehicles.MapPost("/missions/start", StartMissionAsync);
+        }).RequireAuthorization(Permissions.ExecutionsRead);
+        vehicles.MapPost("/missions/start", StartMissionAsync).RequireAuthorization(Permissions.MissionsStart, Permissions.MissionsPreflight);
 
         return endpoints;
     }

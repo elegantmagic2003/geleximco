@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using Ioc.Api.Domain;
 using Ioc.Api.Hubs;
+using Ioc.Api.Security;
 using Ioc.Api.Persistence;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.Options;
@@ -301,14 +302,14 @@ public sealed partial class SimulatedUaGateway : BackgroundService, IUaGateway
                 };
                 _vehicleTelemetry[reset.VehicleId] = reset;
                 _stateStore.SaveVehicleTelemetry(reset);
-                await _hub.Clients.All.SendAsync("telemetryUpdated", reset, cancellationToken);
+                await _hub.Clients.Group(Permissions.DevicesRead).SendAsync("telemetryUpdated", reset, cancellationToken);
             }
 
             foreach (var telemetry in SimulatorSeedData.Docks(now))
             {
                 _dockTelemetry[telemetry.DockId] = telemetry;
                 _stateStore.SaveDockTelemetry(telemetry);
-                await _hub.Clients.All.SendAsync("dockTelemetryUpdated", telemetry, cancellationToken);
+                await _hub.Clients.Group(Permissions.DevicesRead).SendAsync("dockTelemetryUpdated", telemetry, cancellationToken);
             }
         }
         finally
@@ -719,7 +720,7 @@ public sealed partial class SimulatedUaGateway : BackgroundService, IUaGateway
                 };
                 _vehicleTelemetry[vehicleId] = updated;
                 _stateStore.SaveVehicleTelemetry(updated);
-                await _hub.Clients.All.SendAsync("telemetryUpdated", updated, stoppingToken);
+                await _hub.Clients.Group(Permissions.DevicesRead).SendAsync("telemetryUpdated", updated, stoppingToken);
             }
 
             foreach (var (dockId, metadata) in _docks)
@@ -738,7 +739,7 @@ public sealed partial class SimulatedUaGateway : BackgroundService, IUaGateway
                 };
                 _dockTelemetry[dockId] = updated;
                 _stateStore.SaveDockTelemetry(updated);
-                await _hub.Clients.All.SendAsync("dockTelemetryUpdated", updated, stoppingToken);
+                await _hub.Clients.Group(Permissions.DevicesRead).SendAsync("dockTelemetryUpdated", updated, stoppingToken);
             }
         }
     }
@@ -1467,6 +1468,6 @@ public sealed partial class SimulatedUaGateway : BackgroundService, IUaGateway
             "Command {CommandType} {CommandStatus}: {Reason}. Vehicle {VehicleId}, execution {ExecutionId}, command {CommandId}, elapsed {ElapsedMs} ms",
             command.Type, command.Status, command.Message, command.VehicleId, command.MissionExecutionId,
             command.Id, (command.UpdatedAt - command.CreatedAt).TotalMilliseconds);
-        return _hub.Clients.All.SendAsync("commandStatusChanged", command, cancellationToken);
+        return _hub.Clients.Group(Permissions.CommandsRead).SendAsync("commandStatusChanged", command, cancellationToken);
     }
 }

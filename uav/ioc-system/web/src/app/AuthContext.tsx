@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useState, useCallback, type ReactNode } from "react";
 import { readJson } from "../api";
 import { apiFetch, resetCsrf } from "../lib/apiFetch";
 
@@ -8,17 +8,20 @@ export interface Account {
   displayName: string;
   enabled: boolean;
   groups: string[];
+  permissions: string[];
 }
 const AuthContext = createContext<{
   account: Account | null | undefined;
   login: (userName: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
+  can: (permission: string) => boolean;
 } | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [account, setAccount] = useState<Account | null>();
   const [loadError, setLoadError] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
+  const can = useCallback((permission: string) => account?.permissions.includes(permission) ?? false, [account]);
   useEffect(() => {
     let cancelled = false;
     const expired = () => setAccount(null);
@@ -41,7 +44,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     resetCsrf(); setAccount(null);
   };
   if (loadError) return <main className="auth-screen"><div className="panel auth-card"><p role="alert">{loadError}</p><button onClick={() => { setLoadError(null); setRetry(r => r + 1); }}>Thử kết nối lại</button></div></main>;
-  return <AuthContext.Provider value={{ account, login, logout }}>{children}</AuthContext.Provider>;
+  return <AuthContext.Provider value={{ account, login, logout, can }}>{children}</AuthContext.Provider>;
 }
 
 export function useAuth() {
