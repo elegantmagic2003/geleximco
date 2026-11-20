@@ -170,6 +170,7 @@ export default function LiveMonitor({
 
       <div className="monitor-flight-controls" aria-label="Điều khiển chuyến bay">
         {execution && <Link className="monitor-edit-route" title="Điều chỉnh tuyến trên GIS" to={`/missions?vehicleId=${encodeURIComponent(vehicleId)}&executionId=${execution.id}`}>Sửa tuyến</Link>}
+        {telemetry?.landingTarget && <Link className="monitor-edit-route" to={`/missions?vehicleId=${encodeURIComponent(vehicleId)}`}>Xem điểm đáp</Link>}
         {otherCommands.map(command => <button key={command.type} className="monitor-hold" disabled={pendingCommand !== null} onClick={() => void requestCommand(command)}>
           {pendingCommand === command.type ? `SENDING ${command.type}` : command.type}
         </button>)}

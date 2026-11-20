@@ -56,7 +56,7 @@ export function VehicleDetail({
 
       <section className="telemetry-metrics">
         <MetricCard label="BATTERY" value={formatNumber(telemetry.batteryPercent, 1)} unit="%" detail={telemetry.remainingFlightTimeSeconds ? `${Math.ceil(telemetry.remainingFlightTimeSeconds / 60)} min remaining` : "Estimate unavailable"} />
-        <MetricCard label="CAO ĐỘ TUYỆT ĐỐI" value={formatNumber(telemetry.altitudeMeters, 1)} unit="m" detail={telemetry.terrainClearanceMeters === undefined ? "WGS84 ellipsoid" : `${formatNumber(telemetry.terrainClearanceMeters, 1)} m trên terrain · ellipsoid`} />
+        <MetricCard label="CAO ĐỘ TUYỆT ĐỐI" value={formatNumber(telemetry.altitudeMeters, 1)} unit="m" detail={telemetry.terrainClearanceMeters == null ? "WGS84 ellipsoid" : `${formatNumber(telemetry.terrainClearanceMeters, 1)} m trên terrain · ellipsoid`} />
         <MetricCard label="GROUND SPEED" value={formatNumber(telemetry.groundSpeedMetersPerSecond, 1)} unit="m/s" detail={`Heading ${telemetry.headingDegrees.toFixed(0)}°`} />
         <MetricCard label="DATA LINK" value={telemetry.linkQualityPercent} unit="%" detail={`Cập nhật ${formatTime(telemetry.timestamp)}`} />
       </section>

@@ -214,6 +214,8 @@ public sealed class InMemoryMissionService : IMissionService
     {
         if (!_missions.TryGetValue(missionId, out var current))
             throw new KeyNotFoundException($"Mission '{missionId}' was not found.");
+        if (current.Status == MissionDefinitionStatus.Active)
+            throw new InvalidOperationException("Unset the route from the UAV before deleting it.");
         _missions[missionId] = current with { Status = MissionDefinitionStatus.Deleted, UpdatedAt = DateTimeOffset.UtcNow };
     }
 

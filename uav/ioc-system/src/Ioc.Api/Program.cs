@@ -7,10 +7,19 @@ using Ioc.Api.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using System.Net;
+using System.Diagnostics;
+using Serilog;
+using Serilog.Context;
+using Serilog.Events;
+using Ioc.Api.Security;
 
 var synchronizeDockTerrain = args.Contains("--sync-dock-terrain", StringComparer.Ordinal);
 var normalizeAltitudes = args.Contains("--normalize-altitudes", StringComparer.Ordinal);
-var builder = WebApplication.CreateBuilder(args.Where(argument => argument != "--sync-dock-terrain" && argument != "--normalize-altitudes").ToArray());
+var synchronizeBuildings = args.Contains("--sync-building-data", StringComparer.Ordinal);
+var builder = WebApplication.CreateBuilder(args.Where(argument => argument != "--sync-dock-terrain" && argument != "--normalize-altitudes" && argument != "--sync-building-data").ToArray());
+builder.Services.AddSerilog((services, logging) => logging
+    .ReadFrom.Configuration(builder.Configuration).ReadFrom.Services(services).Enrich.FromLogContext()
+    .Enrich.WithProperty("Application", "Ioc.Api").Enrich.WithProperty("Environment", builder.Environment.EnvironmentName));
 
 builder.Services.ConfigureHttpJsonOptions(options =>
 {
@@ -30,6 +39,7 @@ builder.Services.AddCors(options =>
             .AllowCredentials());
 });
 builder.Services.AddMemoryCache();
+builder.Services.AddIocAuthentication(builder.Environment.IsDevelopment());
 
 var databaseConnectionString = builder.Configuration.GetConnectionString("IocDatabase")
     ?? throw new InvalidOperationException("Connection string 'IocDatabase' is required.");
@@ -54,6 +64,13 @@ builder.Services.AddHostedService(provider => provider.GetRequiredService<Simula
 builder.Services.AddSingleton<IMissionService, DatabaseMissionService>();
 builder.Services.AddSingleton<IMissionPreflightService, MissionPreflightService>();
 builder.Services.AddSingleton<IMissionStartService, InMemoryMissionStartService>();
+builder.Services.AddSingleton<DatabaseBuildingData>();
+builder.Services.AddSingleton<IObstacleDataProvider>(sp => sp.GetRequiredService<DatabaseBuildingData>());
+builder.Services.AddSingleton<ILandingMapData>(sp => sp.GetRequiredService<DatabaseBuildingData>());
+builder.Services.AddTransient<BuildingDataSynchronizer>();
+builder.Services.AddHostedService<BuildingDataSyncWorker>();
+builder.Services.AddOptions<BuildingDataOptions>().Bind(builder.Configuration.GetSection(BuildingDataOptions.SectionName))
+    .Validate(o => double.IsFinite(o.MaximumAgeHours) && o.MaximumAgeHours >= 24 && o.MaximumAgeHours <= 168, "Building data maximum age must be 24-168 hours.");
 builder.Services.Configure<SimulatorOptions>(
     builder.Configuration.GetSection(SimulatorOptions.SectionName));
 builder.Services.Configure<PreflightOptions>(
@@ -65,6 +82,7 @@ builder.Services.Configure<OsmBuildingsOptions>(
 builder.Services.Configure<MediaGatewayOptions>(
     builder.Configuration.GetSection(MediaGatewayOptions.SectionName));
 builder.Services.AddHttpClient<IMediaStreamService, MediaMtxStreamService>();
+builder.Services.AddTransient<IEmergencyLandingPlanner, EmergencyLandingPlanner>();
 builder.Services.AddHttpClient<ITerrainElevationProvider, CesiumTerrainElevationProvider>()
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
     {
@@ -72,20 +90,28 @@ builder.Services.AddHttpClient<ITerrainElevationProvider, CesiumTerrainElevation
             DecompressionMethods.Deflate |
             DecompressionMethods.Brotli
     });
-builder.Services.AddHttpClient<IObstacleDataProvider, OsmBuildingObstacleProvider>()
+builder.Services.AddHttpClient<OsmBuildingDataSource>()
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AutomaticDecompression = DecompressionMethods.GZip })
     .ConfigureHttpClient((services, client) =>
     {
         var options = services.GetRequiredService<IOptions<OsmBuildingsOptions>>().Value;
-        client.Timeout = TimeSpan.FromSeconds(options.RequestTimeoutSeconds + 5);
+        client.Timeout = TimeSpan.FromSeconds(options.RequestTimeoutSeconds);
         client.DefaultRequestHeaders.UserAgent.ParseAdd("Geleximco-IOC/0.1");
     });
 
-var app = builder.Build();
+await using var app = builder.Build();
 
-if (synchronizeDockTerrain || normalizeAltitudes)
+if (synchronizeDockTerrain || normalizeAltitudes || synchronizeBuildings)
 {
     await using (var db = await app.Services.GetRequiredService<IDbContextFactory<IocDbContext>>().CreateDbContextAsync())
         await db.Database.MigrateAsync();
+    if (synchronizeBuildings)
+    {
+        var result = await app.Services.GetRequiredService<BuildingDataSynchronizer>().SyncAsync(true, CancellationToken.None);
+        Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(result));
+        Environment.ExitCode = result.Failed == 0 ? 0 : 1;
+        return;
+    }
     if (normalizeAltitudes)
     {
         var normalized = await app.Services.GetRequiredService<AltitudeDatumNormalizer>().NormalizeAsync(CancellationToken.None);
@@ -99,19 +125,46 @@ if (synchronizeDockTerrain || normalizeAltitudes)
 }
 
 await DatabaseInitializer.InitializeAsync(app.Services);
+await IocAuthentication.InitializeAdminAsync(app.Services, app.Configuration);
 await using (var db = await app.Services.GetRequiredService<IDbContextFactory<IocDbContext>>().CreateDbContextAsync())
     await AltitudeDatumNormalizer.RequireCanonicalAsync(db, CancellationToken.None);
 
+app.Use(async (context, next) =>
+{
+    var traceId = Activity.Current?.TraceId.ToString() ?? context.TraceIdentifier;
+    context.Response.OnStarting(() =>
+    {
+        context.Response.Headers["X-Trace-Id"] = traceId;
+        return Task.CompletedTask;
+    });
+    using (LogContext.PushProperty("TraceId", traceId))
+    using (LogContext.PushProperty("VehicleId", context.Request.RouteValues.GetValueOrDefault("vehicleId")))
+    using (LogContext.PushProperty("ExecutionId", context.Request.RouteValues.GetValueOrDefault("executionId")))
+        await next();
+});
+app.UseSerilogRequestLogging(options => options.GetLevel = (context, _, exception) =>
+    exception is not null || context.Response.StatusCode >= 500 ? LogEventLevel.Error :
+    context.Response.StatusCode >= 400 ? LogEventLevel.Warning :
+    HttpMethods.IsGet(context.Request.Method) || context.Request.Path.StartsWithSegments("/hubs") ? LogEventLevel.Debug : LogEventLevel.Information);
 app.UseExceptionHandler();
 app.UseCors();
+app.UseAuthentication();
+app.UseIocAudit();
+app.UseAuthorization();
+app.UseRateLimiter();
+app.UseIocCsrf();
 
+app.MapAccountEndpoints();
 app.MapSystemEndpoints();
 app.MapDeviceEndpoints();
 app.MapTrafficAlertEndpoints();
 app.MapMissionEndpoints();
 app.MapMissionExecutionEndpoints();
+app.MapBuildingDataEndpoints();
 
-app.MapHub<TelemetryHub>("/hubs/telemetry");
+app.MapHub<TelemetryHub>("/hubs/telemetry", options => options.CloseOnAuthenticationExpiration = true);
 
 app.Run();
+
+public partial class Program;
 

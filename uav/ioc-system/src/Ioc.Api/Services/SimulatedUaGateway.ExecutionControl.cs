@@ -69,6 +69,7 @@ public sealed partial class SimulatedUaGateway
         var now = DateTimeOffset.UtcNow;
         var command = new VehicleCommand(Guid.NewGuid(), execution.VehicleId, "AMEND_MISSION", request.IdempotencyKey,
             CommandStatus.Accepted, executionId, "Validating remaining route, observation time and return battery reserve.", now, now);
+        using var scope = CommandLogScope(command);
         try
         {
             command = _commandStore.Create(command);
@@ -105,7 +106,7 @@ public sealed partial class SimulatedUaGateway
         {
             command = UpdateCommand(command, CommandStatus.Failed,
                 exception is OperationCanceledException ? "Route checks were cancelled or timed out. The new route was not applied." : exception.Message);
-            await PublishCommandAsync(command, CancellationToken.None);
+            await PublishCommandAsync(command, CancellationToken.None, exception);
             if (exception is OperationCanceledException && !cancellationToken.IsCancellationRequested)
                 throw new InvalidOperationException(command.Message);
             throw;

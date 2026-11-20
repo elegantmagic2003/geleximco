@@ -11,7 +11,7 @@ import {
 import type { Feature, LineString } from "geojson";
 import "maplibre-gl/dist/maplibre-gl.css";
 import ExecutionRouteEditor from "./ExecutionRouteEditor";
-import { getActiveMissionExecution, getMissionExecution, runMissionPreflight, startMission } from "./api";
+import { getActiveMissionExecution, getMissionExecution, getStoredBuildings, runMissionPreflight, startMission } from "./api";
 import mapLibreWorkerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 import { createMission, createTrafficAlert, deleteMission, getMissions, getTrafficAlerts, setActiveMission, unsetActiveMission, updateMission, validateMission } from "./api";
 import type {
@@ -29,6 +29,7 @@ import type {
   TrafficAlertType,
   VehicleSummary,
   VehicleTelemetry,
+  StoredBuildingCollection,
 } from "./types";
 
 type ManualAlertDraft = SaveTrafficAlertRequest;
@@ -110,7 +111,9 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
   const [manualAlertDraft, setManualAlertDraft] = useState<ManualAlertDraft | null>(null);
   const [alertCreateMode, setAlertCreateMode] = useState(false);
   const [creatingAlert, setCreatingAlert] = useState(false);
-  const [visibleLayers, setVisibleLayers] = useState({ vehicles: true, docks: true, alerts: true });
+  const [visibleLayers, setVisibleLayers] = useState({ vehicles: true, docks: true, alerts: true, buildings: true });
+  const [buildingData, setBuildingData] = useState<StoredBuildingCollection | null>(null);
+  const [buildingError, setBuildingError] = useState<string | null>(null);
   const [validation, setValidation] = useState<MissionValidationResult | null>(null);
   const [addMode, setAddMode] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -135,6 +138,8 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
   const vehicleMarkersRef = useRef<Marker[]>([]);
   const dockMarkersRef = useRef<Marker[]>([]);
   const alertMarkersRef = useRef<Marker[]>([]);
+  const landingMarkerRef = useRef<Marker | null>(null);
+  const focusLandingRef = useRef(false);
   const manualAlertMarkerRef = useRef<Marker | null>(null);
 
   useEffect(() => {
@@ -319,6 +324,35 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
       });
     }
   }, [alerts, docks, homeDock?.id, mapLoaded, vehicleTelemetry, vehicles, visibleLayers]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!mapLoaded || !map || mapViewMode !== "2d") return;
+    landingMarkerRef.current?.remove();
+    landingMarkerRef.current = null;
+    const telemetry = vehicleTelemetry[vehicleId];
+    const target = telemetry?.landingTarget;
+    const sourceId = "emergency-landing-approach";
+    if (!map.getSource(sourceId)) {
+      map.addSource(sourceId, { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+      map.addLayer({ id: sourceId, type: "line", source: sourceId, paint: { "line-color": "#f3b85c", "line-width": 3, "line-dasharray": [2, 2] } });
+    }
+    (map.getSource(sourceId) as GeoJSONSource).setData({ type: "FeatureCollection", features: target && telemetry?.inAir ? [{
+      type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: [[telemetry.longitude, telemetry.latitude], [target.longitude, target.latitude]] },
+    }] : [] });
+    if (target) {
+      const element = document.createElement("div");
+      element.className = "gis-marker landing-gis-marker";
+      element.textContent = "L";
+      element.title = `Điểm đáp ${vehicleId} · ${target.latitude.toFixed(6)}, ${target.longitude.toFixed(6)} · ${target.source}`;
+      landingMarkerRef.current = new Marker({ element }).setLngLat([target.longitude, target.latitude]).addTo(map);
+      if (focusLandingRef.current) {
+        map.flyTo({ center: [target.longitude, target.latitude], zoom: 18 });
+        focusLandingRef.current = false;
+      }
+    }
+    return () => { landingMarkerRef.current?.remove(); landingMarkerRef.current = null; };
+  }, [mapLoaded, mapViewMode, vehicleId, vehicleTelemetry]);
 
   useEffect(() => {
     if (mapViewMode !== "2d" || !mapContainerRef.current || mapRef.current) return;
@@ -538,6 +572,7 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
   };
 
   const deleteRoute = async () => {
+    if (selectedMission?.status === "Active") return;
     if (!missionId || deleting || !window.confirm(`Xóa tuyến mẫu “${missionName}”? Lịch sử và chuyến bay đang chạy vẫn được giữ nguyên. Tuyến sẽ không còn dùng để bắt đầu chuyến bay mới.`)) return;
     setDeleting(true); setError(null); setMessage(null);
     try {
@@ -624,6 +659,34 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
   const toggleLayer = (layer: keyof typeof visibleLayers) => {
     setVisibleLayers((current) => ({ ...current, [layer]: !current[layer] }));
   };
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const load = async () => {
+      try {
+        const data = await getStoredBuildings(controller.signal);
+        if (!controller.signal.aborted) { setBuildingData(data); setBuildingError(null); }
+      } catch (reason) {
+        if (!controller.signal.aborted) setBuildingError(reason instanceof Error ? reason.message : "Không tải được dữ liệu công trình.");
+      }
+    };
+    void load();
+    const timer = window.setInterval(() => void load(), 60_000);
+    return () => { controller.abort(); window.clearInterval(timer); };
+  }, []);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapLoaded || !buildingData) return;
+    const source = map.getSource("stored-buildings") as GeoJSONSource | undefined;
+    if (source) source.setData(buildingData);
+    else {
+      map.addSource("stored-buildings", { type: "geojson", data: buildingData });
+      map.addLayer({ id: "stored-buildings", type: "fill", source: "stored-buildings",
+        paint: { "fill-color": "#42d9cb", "fill-opacity": 0.22, "fill-outline-color": "#86aaa6" } }, "mission-route-glow");
+    }
+    map.setLayoutProperty("stored-buildings", "visibility", visibleLayers.buildings ? "visible" : "none");
+  }, [buildingData, mapLoaded, visibleLayers.buildings]);
 
   const setAsActiveRoute = async () => {
     if (!selectedMission || busy || liveMode) return;
@@ -716,6 +779,23 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
       </div>
 
       {(error || message) && <div className={`planner-message ${error ? "error" : "success"}`}>{error ?? message}</div>}
+      <div className="planner-message" role="status">
+        Công trình DB: {buildingError ?? (buildingData
+          ? `${buildingData.features.length} công trình · ${!buildingData.complete ? "chưa đồng bộ đủ vùng" : buildingData.stale ? "cần cập nhật dữ liệu" : "đã đồng bộ"}${buildingData.syncedAt ? ` · ${new Date(buildingData.syncedAt).toLocaleString("vi-VN")}` : ""}${buildingData.failedTiles ? ` · ${buildingData.failedTiles} ô đồng bộ lỗi` : ""}`
+          : "đang tải…")}
+      </div>
+      {vehicleTelemetry[vehicleId]?.landingTarget && <div className="planner-message" role="status">
+        Điểm đáp khẩn cấp: {vehicleTelemetry[vehicleId].landingTarget.latitude.toFixed(6)}, {vehicleTelemetry[vehicleId].landingTarget.longitude.toFixed(6)}
+        <button className="secondary-action" onClick={() => {
+          const target = vehicleTelemetry[vehicleId].landingTarget!;
+          setMapViewMode("2d");
+          focusLandingRef.current = true;
+          if (mapRef.current) {
+            mapRef.current.flyTo({ center: [target.longitude, target.latitude], zoom: 18 });
+            focusLandingRef.current = false;
+          }
+        }}>Xem điểm đáp</button>
+      </div>}
       {mismatchedExecutionLink && <div className="planner-message error" role="alert">Liên kết đang trỏ tới một chuyến bay khác. Chọn “Chuyến bay hiện tại” để xác nhận mở execution đang chạy.</div>}
 
       <div className="mission-workspace">
@@ -729,6 +809,7 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
               <button className={visibleLayers.vehicles ? "active" : ""} onClick={() => toggleLayer("vehicles")}>UAV</button>
               <button className={visibleLayers.docks ? "active" : ""} onClick={() => toggleLayer("docks")}>Dock</button>
               <button className={visibleLayers.alerts ? "active" : ""} onClick={() => toggleLayer("alerts")}>Cảnh báo</button>
+              <button className={visibleLayers.buildings ? "active" : ""} onClick={() => toggleLayer("buildings")}>Công trình DB</button>
             </div>
             <div className="map-view-toggle" aria-label="Chế độ hiển thị bản đồ">
               <button className={mapViewMode === "2d" ? "active" : ""} onClick={() => setMapViewMode("2d")}>2D</button>
@@ -753,6 +834,7 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
                 homeDock={homeDock}
                 selectedVehicleId={vehicleId}
                 visibleLayers={visibleLayers}
+                buildingData={buildingData}
               />
             </Suspense>
           )}
@@ -896,7 +978,7 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
           </div>}
           <div className="mission-actions">
             <button className="save-mission" disabled={isReadOnly || !hasUnsavedChanges || !validation?.isValid} onClick={() => void save()}>{saving ? "Đang lưu..." : missionId ? "Lưu thay đổi tuyến" : "Lưu tuyến mới"}</button>
-            <button className="secondary-action delete-mission" disabled={!missionId || busy} onClick={() => void deleteRoute()}>{deleting ? "Đang xóa..." : "Xóa tuyến"}</button>
+            <button className="secondary-action delete-mission" disabled={!missionId || busy || selectedMission?.status === "Active"} title={selectedMission?.status === "Active" ? "Gỡ tuyến khỏi UAV trước khi xóa" : undefined} onClick={() => void deleteRoute()}>{deleting ? "Đang xóa..." : "Xóa tuyến"}</button>
             <button className="start-mission" disabled={busy || !selectedMission || (selectedMission.status === "Draft" && (hasUnsavedChanges || !validation?.isValid))} onClick={() => void setAsActiveRoute()}>{settingActive ? "Đang cập nhật…" : selectedMission?.status === "Active" ? "Gỡ tuyến khỏi UAV" : selectedMission?.status === "Inactive" ? "Chuyển về bản nháp" : "Gắn tuyến cho UAV"}</button>
             <button className="save-mission" disabled={busy || !canStartMission} title={startHint} onClick={() => void beginMission()}>
               {starting === "PREFLIGHT" ? "Đang kiểm tra khả năng bay…" : starting === "START_MISSION" ? "Đang bắt đầu…" : "Bắt đầu nhiệm vụ"}

@@ -7,8 +7,11 @@ public static class FlightCorridorPreflight
         ITerrainElevationProvider terrain, IObstacleDataProvider obstacles,
         IReadOnlyList<GeoCoordinate> positions, double bufferMeters, CancellationToken cancellationToken)
     {
-        var elevations = await terrain.SampleAsync(positions, cancellationToken);
-        var profile = await obstacles.SampleBuildingsAsync(positions, bufferMeters, cancellationToken);
+        var terrainTask = terrain.SampleAsync(positions, cancellationToken);
+        var obstacleTask = obstacles.SampleBuildingsAsync(positions, bufferMeters, cancellationToken);
+        await Task.WhenAll(terrainTask, obstacleTask);
+        var elevations = await terrainTask;
+        var profile = await obstacleTask;
         if (elevations.Count != positions.Count || profile.Samples.Count != positions.Count)
             throw new InvalidOperationException("Preflight returned an incomplete flight corridor profile.");
         for (var index = 0; index < positions.Count; index++)
@@ -20,6 +23,7 @@ public static class FlightCorridorPreflight
                 !double.IsFinite(elevation.Latitude) || !double.IsFinite(elevation.Longitude) ||
                 !double.IsFinite(building.Latitude) || !double.IsFinite(building.Longitude) ||
                 !double.IsFinite(building.MaximumHeightAboveGroundMeters) || building.MaximumHeightAboveGroundMeters < 0 ||
+                (building.MaximumEllipsoidHeightMeters.HasValue && !double.IsFinite(building.MaximumEllipsoidHeightMeters.Value)) ||
                 Math.Abs(elevation.Latitude - position.Latitude) > 1e-8 ||
                 Math.Abs(elevation.Longitude - position.Longitude) > 1e-8 ||
                 Math.Abs(building.Latitude - position.Latitude) > 1e-8 ||
@@ -27,7 +31,7 @@ public static class FlightCorridorPreflight
                 throw new InvalidOperationException("Preflight returned an invalid flight corridor profile.");
         }
         return (elevations, profile with { Samples = profile.Samples.Select((sample, index) => sample with {
-            MaximumEllipsoidHeightMeters = Domain.AltitudeDatum.ObstacleTop(elevations[index].EllipsoidHeightMeters, sample.MaximumHeightAboveGroundMeters)
+            MaximumEllipsoidHeightMeters = sample.MaximumEllipsoidHeightMeters ?? Domain.AltitudeDatum.ObstacleTop(elevations[index].EllipsoidHeightMeters, sample.MaximumHeightAboveGroundMeters)
         }).ToArray() });
     }
 }

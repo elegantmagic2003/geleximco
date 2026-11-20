@@ -1,3 +1,4 @@
+import { apiFetch } from "./lib/apiFetch";
 import type {
   AvailableCommand,
   DockSummary,
@@ -16,7 +17,12 @@ import type {
   VehicleCommand,
   VehicleSummary,
   VehicleTelemetry,
+  StoredBuildingCollection,
 } from "./types";
+
+export async function getStoredBuildings(signal?: AbortSignal): Promise<StoredBuildingCollection> {
+  return readJson(await apiFetch("/api/gis/buildings", { signal }));
+}
 
 export class ApiError extends Error {
   constructor(
@@ -28,7 +34,7 @@ export class ApiError extends Error {
   }
 }
 
-async function readJson<T>(response: Response): Promise<T> {
+export async function readJson<T>(response: Response): Promise<T> {
   if (!response.ok) {
     const body = await response.text();
     let details: unknown;
@@ -42,47 +48,48 @@ async function readJson<T>(response: Response): Promise<T> {
       : details && typeof details === "object" && "detail" in details
         ? String((details as { detail: unknown }).detail)
         : body || `HTTP ${response.status}`;
-    throw new ApiError(message, response.status, details);
+    const traceId = details && typeof details === "object" && "traceId" in details && typeof details.traceId === "string" ? details.traceId : undefined;
+    throw new ApiError(traceId ? `${message} · Mã tra log: ${traceId}` : message, response.status, details);
   }
   return response.json() as Promise<T>;
 }
 
 export async function runMissionPreflight(vehicleId: string): Promise<MissionPreflightAssessment> {
-  return readJson(await fetch(`/api/vehicles/${encodeURIComponent(vehicleId)}/missions/preflight`, {
+  return readJson(await apiFetch(`/api/vehicles/${encodeURIComponent(vehicleId)}/missions/preflight`, {
     method: "POST",
   }));
 }
 
 export async function getVehicles(): Promise<VehicleSummary[]> {
-  return readJson(await fetch("/api/vehicles"));
+  return readJson(await apiFetch("/api/vehicles"));
 }
 
 export async function getDocks(): Promise<DockSummary[]> {
-  return readJson(await fetch("/api/docks"));
+  return readJson(await apiFetch("/api/docks"));
 }
 
 export async function getTelemetry(vehicleId: string): Promise<VehicleTelemetry> {
-  return readJson(await fetch(`/api/vehicles/${encodeURIComponent(vehicleId)}/telemetry`));
+  return readJson(await apiFetch(`/api/vehicles/${encodeURIComponent(vehicleId)}/telemetry`));
 }
 
 export async function getDockTelemetry(dockId: string): Promise<DockTelemetry> {
-  return readJson(await fetch(`/api/docks/${encodeURIComponent(dockId)}/telemetry`));
+  return readJson(await apiFetch(`/api/docks/${encodeURIComponent(dockId)}/telemetry`));
 }
 
 export async function getCommands(vehicleId?: string): Promise<VehicleCommand[]> {
   const query = vehicleId ? `?vehicleId=${encodeURIComponent(vehicleId)}` : "";
-  return readJson(await fetch(`/api/commands${query}`));
+  return readJson(await apiFetch(`/api/commands${query}`));
 }
 
 export async function getAvailableCommands(vehicleId: string): Promise<AvailableCommand[]> {
   return readJson(
-    await fetch(`/api/vehicles/${encodeURIComponent(vehicleId)}/commands/available`),
+    await apiFetch(`/api/vehicles/${encodeURIComponent(vehicleId)}/commands/available`),
   );
 }
 
 export async function sendCommand(vehicleId: string, type: string): Promise<VehicleCommand> {
   return readJson(
-    await fetch(`/api/vehicles/${encodeURIComponent(vehicleId)}/commands`, {
+    await apiFetch(`/api/vehicles/${encodeURIComponent(vehicleId)}/commands`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -95,28 +102,28 @@ export async function sendCommand(vehicleId: string, type: string): Promise<Vehi
 
 export async function getMissions(vehicleId?: string): Promise<MissionDefinition[]> {
   const query = vehicleId ? `?vehicleId=${encodeURIComponent(vehicleId)}` : "";
-  return readJson(await fetch(`/api/missions${query}`));
+  return readJson(await apiFetch(`/api/missions${query}`));
 }
 
 export async function deleteMission(id: string): Promise<void> {
-  const response = await fetch(`/api/missions/${encodeURIComponent(id)}`, { method: "DELETE" });
+  const response = await apiFetch(`/api/missions/${encodeURIComponent(id)}`, { method: "DELETE" });
   if (!response.ok) await readJson(response);
 }
 
 export async function getMissionExecution(id: string): Promise<MissionExecution> {
-  return readJson(await fetch(`/api/mission-executions/${encodeURIComponent(id)}`));
+  return readJson(await apiFetch(`/api/mission-executions/${encodeURIComponent(id)}`));
 }
 
 export async function amendExecution(id: string, expectedRevision: number, waypoints: import("./types").MissionWaypoint[],
   idempotencyKey: string = crypto.randomUUID()): Promise<MissionExecution> {
-  return readJson(await fetch(`/api/mission-executions/${encodeURIComponent(id)}/route`, {
+  return readJson(await apiFetch(`/api/mission-executions/${encodeURIComponent(id)}/route`, {
     method: "PUT", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ expectedRevision, idempotencyKey, waypoints }),
   }));
 }
 
 export async function validateMission(request: SaveMissionDefinitionRequest): Promise<MissionValidationResult> {
-  return readJson(await fetch("/api/missions/validate", {
+  return readJson(await apiFetch("/api/missions/validate", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(request),
@@ -124,7 +131,7 @@ export async function validateMission(request: SaveMissionDefinitionRequest): Pr
 }
 
 export async function createMission(request: SaveMissionDefinitionRequest): Promise<MissionDefinition> {
-  return readJson(await fetch("/api/missions", {
+  return readJson(await apiFetch("/api/missions", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(request),
@@ -132,7 +139,7 @@ export async function createMission(request: SaveMissionDefinitionRequest): Prom
 }
 
 export async function updateMission(missionId: string, request: SaveMissionDefinitionRequest): Promise<MissionDefinition> {
-  return readJson(await fetch(`/api/missions/${encodeURIComponent(missionId)}`, {
+  return readJson(await apiFetch(`/api/missions/${encodeURIComponent(missionId)}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(request),
@@ -140,30 +147,30 @@ export async function updateMission(missionId: string, request: SaveMissionDefin
 }
 
 export async function setActiveMission(missionId: string): Promise<MissionDefinition> {
-  return readJson(await fetch(`/api/missions/${encodeURIComponent(missionId)}/set-active`, {
+  return readJson(await apiFetch(`/api/missions/${encodeURIComponent(missionId)}/set-active`, {
     method: "POST",
   }));
 }
 
 export async function unsetActiveMission(missionId: string): Promise<MissionDefinition> {
-  return readJson(await fetch(`/api/missions/${encodeURIComponent(missionId)}/unset-active`, {
+  return readJson(await apiFetch(`/api/missions/${encodeURIComponent(missionId)}/unset-active`, {
     method: "POST",
   }));
 }
 
 export async function getActiveMission(vehicleId: string): Promise<MissionDefinition | null> {
-  const response = await fetch(`/api/vehicles/${encodeURIComponent(vehicleId)}/active-mission`);
+  const response = await apiFetch(`/api/vehicles/${encodeURIComponent(vehicleId)}/active-mission`);
   if (response.status === 204) return null;
   return readJson(response);
 }
 
 export async function getMissionExecutions(vehicleId?: string): Promise<MissionExecution[]> {
   const query = vehicleId ? `?vehicleId=${encodeURIComponent(vehicleId)}` : "";
-  return readJson(await fetch(`/api/mission-executions${query}`));
+  return readJson(await apiFetch(`/api/mission-executions${query}`));
 }
 
 export async function getActiveMissionExecution(vehicleId: string): Promise<MissionExecution | null> {
-  const response = await fetch(
+  const response = await apiFetch(
     `/api/vehicles/${encodeURIComponent(vehicleId)}/active-mission-execution`,
   );
   if (response.status === 204) return null;
@@ -175,7 +182,7 @@ export async function startMission(
   idempotencyKey: string,
   mission?: Pick<MissionDefinition, "id" | "version">,
 ): Promise<StartMissionResult> {
-  return readJson(await fetch(`/api/vehicles/${encodeURIComponent(vehicleId)}/missions/start`, {
+  return readJson(await apiFetch(`/api/vehicles/${encodeURIComponent(vehicleId)}/missions/start`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ idempotencyKey, missionDefinitionId: mission?.id, missionDefinitionVersion: mission?.version }),
@@ -192,11 +199,11 @@ export async function getTrafficAlerts(filters?: {
   if (filters?.type) query.set("type", filters.type);
   if (filters?.severity) query.set("severity", filters.severity);
   const suffix = query.size > 0 ? `?${query.toString()}` : "";
-  return readJson(await fetch(`/api/traffic-alerts${suffix}`));
+  return readJson(await apiFetch(`/api/traffic-alerts${suffix}`));
 }
 
 export async function createTrafficAlert(request: SaveTrafficAlertRequest): Promise<TrafficAlert> {
-  return readJson(await fetch("/api/traffic-alerts", {
+  return readJson(await apiFetch("/api/traffic-alerts", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(request),
@@ -207,7 +214,7 @@ export async function updateTrafficAlert(
   alertId: string,
   request: SaveTrafficAlertRequest,
 ): Promise<TrafficAlert> {
-  return readJson(await fetch(`/api/traffic-alerts/${encodeURIComponent(alertId)}`, {
+  return readJson(await apiFetch(`/api/traffic-alerts/${encodeURIComponent(alertId)}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(request),
@@ -218,7 +225,7 @@ export async function changeTrafficAlertStatus(
   alertId: string,
   status: TrafficAlertStatus,
 ): Promise<TrafficAlert> {
-  return readJson(await fetch(`/api/traffic-alerts/${encodeURIComponent(alertId)}/status`, {
+  return readJson(await apiFetch(`/api/traffic-alerts/${encodeURIComponent(alertId)}/status`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ status }),

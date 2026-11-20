@@ -19,6 +19,24 @@
 }
 
 * { box-sizing: border-box; }
+.auth-screen { min-height: 100vh; display: grid; place-items: center; padding: 32px; }
+.auth-card { width: 390px; padding: 28px; display: flex; flex-direction: column; gap: 16px; }
+.auth-card h1, .auth-card h3 { margin: 0 0 8px; }
+.auth-card label { display: flex; flex-direction: column; gap: 7px; font-size: 12px; }
+.auth-card input:not([type="checkbox"]) { width: 100%; padding: 10px; border: 1px solid var(--line-strong); border-radius: 4px; background: var(--bg); color: var(--text); }
+.auth-card button, .account-panel button, .account-signout { padding: 8px 12px; border: 1px solid var(--line-strong); background: var(--panel-hover); border-radius: 4px; cursor: pointer; }
+.auth-error { color: var(--red); font-size: 12px; }
+.accounts-page { padding-top: 18px; }
+.account-columns { display: grid; grid-template-columns: minmax(0, 1fr) 390px; gap: 18px; margin-bottom: 18px; }
+.account-panel { padding: 20px; margin-bottom: 18px; overflow-x: auto; }
+.account-panel.auth-card { width: 390px; }
+.account-panel table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.account-panel th, .account-panel td { text-align: left; padding: 12px 8px; border-bottom: 1px solid var(--line); }
+.account-panel td small { display: block; color: var(--muted); margin-top: 5px; }
+.auth-card .account-checkbox { flex-direction: row; align-items: center; }
+.auth-card fieldset { border: 1px solid var(--line-strong); padding: 12px; }
+.auth-card legend { font-size: 12px; color: var(--muted); }
+.account-signout { font-size: 11px; }
 html { background: var(--bg); }
 body {
   margin: 0;
@@ -438,6 +456,7 @@ th, td { padding: 10px 14px; border-bottom: 1px solid var(--line); }
 .monitor-rth, .monitor-hold { min-width: 82px; height: 38px; display: flex; align-items: center; justify-content: center; gap: 7px; color: #fff; background: rgba(63,23,25,.82); border: 1px solid rgba(255,87,91,.78); border-radius: 13px; cursor: pointer; box-shadow: 0 7px 24px rgba(0,0,0,.3); font-size: 12px; font-weight: 700; }
 .monitor-hold { background: rgba(65,48,17,.86); border-color: rgba(243,184,92,.78); }
 .monitor-edit-route { display: flex; align-items: center; padding: 0 14px; color: var(--cyan); background: rgba(7,14,16,.9); border: 1px solid var(--cyan); border-radius: 13px; text-decoration: none; font-size: 12px; }
+.landing-gis-marker { color: #061017; background: #f3b85c; border: 2px solid #fff1c4; box-shadow: 0 0 0 5px rgba(243,184,92,.25); }
 .command-panel .monitor-edit-route { min-height: 40px; }
 .execution-route-note { color: var(--muted); font-size: 11px; line-height: 1.6; }
 .execution-edit-actions { display: flex; gap: 8px; flex-wrap: wrap; }

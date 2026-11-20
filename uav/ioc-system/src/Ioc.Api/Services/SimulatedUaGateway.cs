@@ -106,12 +106,16 @@ public sealed partial class SimulatedUaGateway : BackgroundService, IUaGateway
     private readonly PreflightOptions _preflightOptions;
     private readonly IReturnHomeRoutePlanner _returnHomePlanner;
     private readonly IExecutionRoutePreflight? _executionPreflight;
+    private readonly IEmergencyLandingPlanner? _landingPlanner;
+    private readonly ILogger<SimulatedUaGateway> _logger;
     private readonly ConcurrentDictionary<string, byte> _returnHomePlanning = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, VehicleTelemetry> _vehicleTelemetry =
         new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, DockTelemetry> _dockTelemetry =
         new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _commandLocks =
+        new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, CancellationTokenSource> _returnHomeCommands =
         new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, MissionRunContext> _missionRuns =
         new(StringComparer.OrdinalIgnoreCase);
@@ -134,7 +138,9 @@ public sealed partial class SimulatedUaGateway : BackgroundService, IUaGateway
         IOptions<SimulatorOptions> options,
         IOptions<PreflightOptions> preflightOptions,
         IReturnHomeRoutePlanner returnHomePlanner,
-        IExecutionRoutePreflight? executionPreflight = null)
+        IExecutionRoutePreflight? executionPreflight = null,
+        IEmergencyLandingPlanner? landingPlanner = null,
+        ILogger<SimulatedUaGateway>? logger = null)
     {
         _hub = hub;
         _missionExecutions = missionExecutions;
@@ -145,6 +151,8 @@ public sealed partial class SimulatedUaGateway : BackgroundService, IUaGateway
         _preflightOptions = preflightOptions.Value;
         _returnHomePlanner = returnHomePlanner;
         _executionPreflight = executionPreflight;
+        _landingPlanner = landingPlanner;
+        _logger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<SimulatedUaGateway>.Instance;
         _vehicles = stateStore.GetVehicles().ToDictionary(item => item.Id, StringComparer.OrdinalIgnoreCase);
         _docks = stateStore.GetDocks().ToDictionary(item => item.Id, StringComparer.OrdinalIgnoreCase);
         _dockPositions = _docks.Values.ToDictionary(
@@ -319,7 +327,7 @@ public sealed partial class SimulatedUaGateway : BackgroundService, IUaGateway
             return [];
         }
 
-        if (_returnHomePlanning.ContainsKey(vehicleId)) return [];
+        if (_returnHomePlanning.ContainsKey(vehicleId)) return [new("LAND", "Hạ cánh khẩn cấp", true)];
         if (_missionRuns.TryGetValue(vehicleId, out var editing) && editing.IsEditing)
             return [new("RTH", "Về Dock", true), new("LAND", "Hạ cánh", true)];
 
@@ -343,7 +351,7 @@ public sealed partial class SimulatedUaGateway : BackgroundService, IUaGateway
             VehicleFlightState.Holding =>
                 operation?.IsPaused == true
                     ? operation.ExecutionId is null
-                        ? [new("RESUME", "Tiếp tục RTH", false)]
+                        ? [new("RESUME", "Tiếp tục RTH", false), new("LAND", "Hạ cánh khẩn cấp", true)]
                         : [new("RESUME", "Tiếp tục", false), new("RTH", "Về Dock", true), new("LAND", "Hạ cánh", true)]
                     : operation is MissionRunContext
                         ? [new("HOLD", "Tạm dừng quan sát", false), new("RTH", "Về Dock", true), new("LAND", "Hạ cánh", true)]
@@ -399,7 +407,19 @@ public sealed partial class SimulatedUaGateway : BackgroundService, IUaGateway
         }
 
         var commandLock = _commandLocks.GetOrAdd(vehicleId, _ => new SemaphoreSlim(1, 1));
-        await commandLock.WaitAsync(cancellationToken);
+        if (normalizedType == "LAND")
+        {
+            if (!GetAvailableCommands(vehicleId).Any(command => command.Type == "LAND"))
+                throw new ArgumentException("LAND is not available in the current vehicle state.");
+            // Cancel the RTH owner before waiting for its lock, including a planning request
+            // that acquired the lock but has not registered its cancellation source yet.
+            while (!await commandLock.WaitAsync(TimeSpan.FromMilliseconds(25), cancellationToken))
+                if (_returnHomeCommands.TryGetValue(vehicleId, out var returning))
+                    lock (returning)
+                        if (_returnHomeCommands.TryGetValue(vehicleId, out var current) && ReferenceEquals(current, returning))
+                            returning.Cancel();
+        }
+        else await commandLock.WaitAsync(cancellationToken);
         var lockTransferredToExecution = false;
         try
         {
@@ -748,6 +768,7 @@ public sealed partial class SimulatedUaGateway : BackgroundService, IUaGateway
                     command = UpdateCommand(command, CommandStatus.Executing, "RTH preflight: holding position while finding a terrain/building-safe return corridor.");
                     await PublishCommandAsync(command, cancellationToken);
                     var plan = await PlanReturnHomeAsync(command.VehicleId, cancellationToken);
+                    cancellationToken.ThrowIfCancellationRequested();
                     await AbortActiveMissionAsync(command.VehicleId, "Mission interrupted by validated RTH command.");
                     command = UpdateCommand(command, CommandStatus.Executing,
                         $"RTH preflight passed. Following {(plan.IsDetour ? "detour" : "direct")} corridor at {plan.Legs[0].AltitudeMeters:F1} m WGS84 ellipsoid.");
@@ -755,7 +776,25 @@ public sealed partial class SimulatedUaGateway : BackgroundService, IUaGateway
                     await ExecuteManualReturnHomeAsync(command.VehicleId, plan, cancellationToken);
                     break;
                 case "LAND":
-                    await SimulateLandingAsync(command.VehicleId, cancellationToken);
+                    UpdateVehicle(command.VehicleId, t => t with { FlightState = VehicleFlightState.Holding,
+                        GroundSpeedMetersPerSecond = 0, VerticalSpeedMetersPerSecond = 0, LandingTarget = null });
+                    command = UpdateCommand(command, CommandStatus.Executing, "LAND: searching for the nearest suitable landing area; holding position.");
+                    await PublishCommandAsync(command, cancellationToken);
+                    if (_landingPlanner is null) throw new InvalidOperationException("Emergency landing site checks are not configured. UAV remains holding.");
+                    using (var landingTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+                    {
+                        landingTimeout.CancelAfter(TimeSpan.FromSeconds(20));
+                        var position = GetTelemetry(command.VehicleId)!;
+                        var target = await _landingPlanner.PlanAsync(position, GetDock(position.HomeDockId)!, landingTimeout.Token).WaitAsync(landingTimeout.Token);
+                        landingTimeout.Token.ThrowIfCancellationRequested();
+                        UpdateVehicle(command.VehicleId, t => t with { LandingTarget = target, FlightState = VehicleFlightState.Landing });
+                        command = UpdateCommand(command, CommandStatus.Executing,
+                            $"LAND: selected {target.Latitude:F6},{target.Longitude:F6} ({target.Source}); approaching verified landing area.");
+                        await PublishCommandAsync(command, cancellationToken);
+                        await FlyToAsync(command.VehicleId, target.Latitude, target.Longitude, position.AltitudeMeters,
+                            _preflightOptions.EmergencyLandingSpeedMetersPerSecond, cancellationToken);
+                        await SimulateLandingAsync(command.VehicleId, cancellationToken, groundHeight: target.AltitudeMeters);
+                    }
                     break;
             }
 
@@ -763,10 +802,20 @@ public sealed partial class SimulatedUaGateway : BackgroundService, IUaGateway
             command = UpdateCommand(command, CommandStatus.Completed, "UA simulator confirmed the requested state change.");
             await PublishCommandAsync(command, cancellationToken);
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            command = UpdateCommand(command, CommandStatus.Cancelled, "RTH interrupted by emergency LAND.");
+            await PublishCommandAsync(command, CancellationToken.None);
+        }
+        catch (OperationCanceledException) when (command.Type == "LAND")
+        {
+            command = UpdateCommand(command, CommandStatus.Failed, "Landing site checks timed out or surface data was unavailable. No descent was started; UAV remains holding.");
+            await PublishCommandAsync(command, CancellationToken.None);
+        }
         catch (Exception exception)
         {
             command = UpdateCommand(command, CommandStatus.Failed, exception.Message);
-            await PublishCommandAsync(command, CancellationToken.None);
+            await PublishCommandAsync(command, CancellationToken.None, exception);
         }
     }
 
@@ -782,6 +831,7 @@ public sealed partial class SimulatedUaGateway : BackgroundService, IUaGateway
 
         try
         {
+            using var interruption = cancellationToken.Register(operation.Cancellation.Cancel);
             await SimulateReturnHomeAsync(vehicleId, operation.Cancellation.Token, operation: operation, initialPlan: plan);
         }
         finally
@@ -800,12 +850,20 @@ public sealed partial class SimulatedUaGateway : BackgroundService, IUaGateway
         VehicleCommand command,
         SemaphoreSlim commandLock)
     {
+        using var scope = CommandLogScope(command);
+        var interruption = new CancellationTokenSource();
+        if (command.Type == "RTH") _returnHomeCommands[command.VehicleId] = interruption;
         try
         {
-            await ExecuteCommandAsync(command, CancellationToken.None);
+            await ExecuteCommandAsync(command, interruption.Token);
         }
         finally
         {
+            lock (interruption)
+            {
+                if (command.Type == "RTH") _returnHomeCommands.TryRemove(command.VehicleId, out _);
+                interruption.Dispose();
+            }
             commandLock.Release();
         }
     }
@@ -815,6 +873,7 @@ public sealed partial class SimulatedUaGateway : BackgroundService, IUaGateway
         MissionDefinition mission,
         MissionRunContext context)
     {
+        using var scope = CommandLogScope(command);
         try
         {
             await ExecuteMissionAsync(command, mission, context, context.Cancellation.Token);
@@ -940,7 +999,7 @@ public sealed partial class SimulatedUaGateway : BackgroundService, IUaGateway
                 MissionProgressPercent = null
             });
             command = UpdateCommand(command, CommandStatus.Failed, exception.Message);
-            await PublishCommandAsync(command, CancellationToken.None);
+            await PublishCommandAsync(command, CancellationToken.None, exception);
         }
     }
 
@@ -988,8 +1047,8 @@ public sealed partial class SimulatedUaGateway : BackgroundService, IUaGateway
             var progress = step / (double)steps;
             void Move() => UpdateVehicle(vehicleId, telemetry => telemetry with
             {
-                FlightState = telemetry.FlightState == VehicleFlightState.Returning
-                    ? VehicleFlightState.Returning
+                FlightState = telemetry.FlightState is VehicleFlightState.Returning or VehicleFlightState.Landing
+                    ? telemetry.FlightState
                     : VehicleFlightState.Mission,
                 Latitude = start.Latitude + deltaLatitude * progress,
                 Longitude = start.Longitude + deltaLongitude * progress,
@@ -1019,6 +1078,7 @@ public sealed partial class SimulatedUaGateway : BackgroundService, IUaGateway
         UpdateVehicle(vehicleId, telemetry => telemetry with
         {
             FlightState = VehicleFlightState.Armed,
+            LandingTarget = null,
             Armed = true
         });
         UpdateHomeDock(vehicleId, dock => dock with
@@ -1063,12 +1123,13 @@ public sealed partial class SimulatedUaGateway : BackgroundService, IUaGateway
     private async Task SimulateLandingAsync(
         string vehicleId,
         CancellationToken cancellationToken,
-        FlightOperationContext? operation = null)
+        FlightOperationContext? operation = null,
+        double? groundHeight = null)
     {
         var start = GetTelemetry(vehicleId)!;
         var home = GetDock(start.HomeDockId)!;
         var atHome = HaversineMeters(start.Latitude, start.Longitude, home.Latitude, home.Longitude) < 1;
-        var homeHeight = await GroundHeightAtVehicleAsync(vehicleId, cancellationToken);
+        var homeHeight = groundHeight ?? await GroundHeightAtVehicleAsync(vehicleId, cancellationToken);
         UpdateVehicle(vehicleId, telemetry => telemetry with
         {
             FlightState = VehicleFlightState.Landing,
@@ -1120,6 +1181,7 @@ public sealed partial class SimulatedUaGateway : BackgroundService, IUaGateway
         UpdateVehicle(vehicleId, current => current with
         {
             FlightState = VehicleFlightState.Holding,
+            LandingTarget = null,
             GroundSpeedMetersPerSecond = 0,
             VerticalSpeedMetersPerSecond = 0
         });
@@ -1130,7 +1192,7 @@ public sealed partial class SimulatedUaGateway : BackgroundService, IUaGateway
                 ?? throw new InvalidOperationException("Home Dock was not found. UAV remains holding.");
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(30));
-            try { return await _returnHomePlanner.PlanAsync(telemetry, home, timeout.Token); }
+            try { return await _returnHomePlanner.PlanAsync(telemetry, home, timeout.Token).WaitAsync(timeout.Token); }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             { throw new InvalidOperationException("RTH preflight timed out. UAV remains holding; retry when data is available."); }
         }
@@ -1390,6 +1452,21 @@ public sealed partial class SimulatedUaGateway : BackgroundService, IUaGateway
             : DeviceHealthState.Healthy;
     }
 
-    private Task PublishCommandAsync(VehicleCommand command, CancellationToken cancellationToken) =>
-        _hub.Clients.All.SendAsync("commandStatusChanged", command, cancellationToken);
+    private IDisposable? CommandLogScope(VehicleCommand command) => _logger.BeginScope(new Dictionary<string, object?>
+    {
+        ["VehicleId"] = command.VehicleId, ["ExecutionId"] = command.MissionExecutionId,
+        ["CommandId"] = command.Id, ["CommandType"] = command.Type
+    });
+
+    private Task PublishCommandAsync(VehicleCommand command, CancellationToken cancellationToken, Exception? exception = null)
+    {
+        var expected = exception is InvalidOperationException or ArgumentException or OperationCanceledException;
+        var level = command.Status is CommandStatus.Failed or CommandStatus.Rejected
+            ? exception is not null && !expected ? LogLevel.Error : LogLevel.Warning : LogLevel.Information;
+        _logger.Log(level, expected ? null : exception,
+            "Command {CommandType} {CommandStatus}: {Reason}. Vehicle {VehicleId}, execution {ExecutionId}, command {CommandId}, elapsed {ElapsedMs} ms",
+            command.Type, command.Status, command.Message, command.VehicleId, command.MissionExecutionId,
+            command.Id, (command.UpdatedAt - command.CreatedAt).TotalMilliseconds);
+        return _hub.Clients.All.SendAsync("commandStatusChanged", command, cancellationToken);
+    }
 }

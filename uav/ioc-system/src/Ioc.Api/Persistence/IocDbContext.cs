@@ -1,10 +1,16 @@
 using Ioc.Api.Domain;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
+using Ioc.Api.Security;
 
 namespace Ioc.Api.Persistence;
 
-public sealed class IocDbContext(DbContextOptions<IocDbContext> options) : DbContext(options)
+public sealed class IocDbContext(DbContextOptions<IocDbContext> options) : IdentityDbContext<IocAccount, IdentityRole<Guid>, Guid>(options)
 {
+    public DbSet<AuditEvent> AuditEvents => Set<AuditEvent>();
+    public DbSet<BuildingDatasetTile> BuildingDatasetTiles => Set<BuildingDatasetTile>();
+    public DbSet<StoredBuilding> StoredBuildings => Set<StoredBuilding>();
     public DbSet<VehicleEntity> Vehicles => Set<VehicleEntity>();
     public DbSet<DockEntity> Docks => Set<DockEntity>();
     public DbSet<VehicleTelemetrySnapshotEntity> VehicleTelemetrySnapshots => Set<VehicleTelemetrySnapshotEntity>();
@@ -18,7 +24,40 @@ public sealed class IocDbContext(DbContextOptions<IocDbContext> options) : DbCon
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        base.OnModelCreating(modelBuilder);
+        modelBuilder.Entity<IocAccount>().ToTable("accounts").Property(a => a.DisplayName).HasMaxLength(120);
+        modelBuilder.Entity<IdentityRole<Guid>>().ToTable("permission_groups");
+        modelBuilder.Entity<IdentityUserRole<Guid>>().ToTable("account_groups");
+        modelBuilder.Entity<IdentityUserClaim<Guid>>().ToTable("account_claims");
+        modelBuilder.Entity<IdentityUserLogin<Guid>>().ToTable("account_logins");
+        modelBuilder.Entity<IdentityUserToken<Guid>>().ToTable("account_tokens");
+        modelBuilder.Entity<IdentityRoleClaim<Guid>>().ToTable("permission_group_claims");
+        modelBuilder.Entity<AuditEvent>(entity =>
+        {
+            entity.ToTable("audit_events");
+            entity.HasKey(e => e.Id);
+            entity.HasIndex(e => e.Timestamp);
+            entity.HasIndex(e => e.ActorId);
+            entity.Property(e => e.Method).HasMaxLength(10);
+            entity.Property(e => e.Path).HasMaxLength(1000);
+            entity.Property(e => e.TraceId).HasMaxLength(64);
+        });
         modelBuilder.HasPostgresExtension("postgis");
+        modelBuilder.Entity<BuildingDatasetTile>(entity =>
+        {
+            entity.ToTable("building_dataset_tiles");
+            entity.HasKey(t => t.Id);
+            entity.Property(t => t.Bounds).HasColumnType("geometry (polygon, 4326)");
+            entity.HasIndex(t => t.Bounds).HasMethod("gist");
+        });
+        modelBuilder.Entity<StoredBuilding>(entity =>
+        {
+            entity.ToTable("stored_buildings");
+            entity.HasKey(b => new { b.TileId, b.OsmId });
+            entity.Property(b => b.Footprint).HasColumnType("geometry (geometry, 4326)");
+            entity.HasIndex(b => b.Footprint).HasMethod("gist");
+            entity.HasOne<BuildingDatasetTile>().WithMany().HasForeignKey(b => b.TileId).OnDelete(DeleteBehavior.Cascade);
+        });
 
         modelBuilder.Entity<VehicleEntity>(entity =>
         {

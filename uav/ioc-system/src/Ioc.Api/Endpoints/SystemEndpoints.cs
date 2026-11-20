@@ -11,7 +11,7 @@ public static class SystemEndpoints
             status = "ok",
             adapter = "simulator",
             timestamp = DateTimeOffset.UtcNow
-        }));
+        })).AllowAnonymous();
 
         var environment = endpoints.ServiceProvider.GetRequiredService<IWebHostEnvironment>();
         if (environment.IsDevelopment())

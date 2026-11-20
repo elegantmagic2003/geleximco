@@ -19,6 +19,10 @@ public sealed class PreflightOptions
     public double ObstacleSampleSpacingMeters { get; init; } = 5;
     public double ObstacleHorizontalBufferMeters { get; init; } = 5;
     public double MinimumObstacleClearanceMeters { get; init; } = 15;
+    public double EmergencyLandingSearchRadiusMeters { get; init; } = 300;
+    public double EmergencyLandingPadRadiusMeters { get; init; } = 5;
+    public double EmergencyLandingMaximumSlopeDegrees { get; init; } = 5;
+    public double EmergencyLandingSpeedMetersPerSecond { get; init; } = 8;
 }
 
 public sealed class CesiumTerrainOptions
@@ -36,10 +40,19 @@ public sealed class OsmBuildingsOptions
 {
     public const string SectionName = "OsmBuildings";
 
-    public string OverpassApiUrl { get; init; } = "https://maps.mail.ru/osm/tools/overpass/api/interpreter";
     public string OsmMapApiUrl { get; init; } = "https://api.openstreetmap.org/api/0.6/map";
-    public int RequestTimeoutSeconds { get; init; } = 25;
-    public int CacheMinutes { get; init; } = 5;
+    public int RequestTimeoutSeconds { get; init; } = 30;
     public double DefaultBuildingHeightMeters { get; init; } = 3;
     public double MetersPerBuildingLevel { get; init; } = 3;
+}
+
+public sealed class BuildingDataOptions
+{
+    public const string SectionName = "BuildingData";
+    public bool SyncEnabled { get; init; } = true;
+    public double South { get; init; } = 20.980;
+    public double West { get; init; } = 105.845;
+    public double North { get; init; } = 21.000;
+    public double East { get; init; } = 105.870;
+    public double MaximumAgeHours { get; init; } = 48;
 }

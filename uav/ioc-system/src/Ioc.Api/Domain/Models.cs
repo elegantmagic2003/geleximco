@@ -150,6 +150,8 @@ public sealed record DockSummary(
     string PairedVehicleId,
     string? OccupiedVehicleId);
 
+public sealed record LandingTarget(double Latitude, double Longitude, double AltitudeMeters, string Source);
+
 public sealed record VehicleTelemetry
 {
     public required string VehicleId { get; init; }
@@ -165,6 +167,7 @@ public sealed record VehicleTelemetry
     public double? AmslAltitudeMeters { get; init; }
     public double? TerrainElevationMeters { get; init; }
     public double? TerrainClearanceMeters { get; init; }
+    public LandingTarget? LandingTarget { get; init; }
     public double? VerticalSpeedMetersPerSecond { get; init; }
     public double? PitchDegrees { get; init; }
     public double? RollDegrees { get; init; }

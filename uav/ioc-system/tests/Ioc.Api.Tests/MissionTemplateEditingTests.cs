@@ -53,6 +53,14 @@ public sealed class MissionTemplateEditingTests
         var route = missions.Create(Request());
         if (status != MissionDefinitionStatus.Draft) missions.SetActive(route.Id);
         var execution = fixture.Executions.Create(missions.GetMission(route.Id)!);
+        if (status == MissionDefinitionStatus.Active)
+        {
+            var attached = missions.GetMission(route.Id);
+            Assert.Throws<InvalidOperationException>(() => missions.Delete(route.Id));
+            Assert.Equal(attached, missions.GetMission(route.Id));
+            Assert.Equal(route.Id, missions.GetActiveMission("UAV")!.Id);
+            missions.UnsetActive(route.Id);
+        }
         missions.Delete(route.Id);
         missions.Delete(route.Id);
 

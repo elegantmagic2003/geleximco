@@ -38,6 +38,6 @@ export function formatTime(value?: string) {
   }).format(new Date(value));
 }
 
-export function formatNumber(value: number | undefined, digits = 1) {
-  return value === undefined ? "--" : value.toFixed(digits);
+export function formatNumber(value: number | null | undefined, digits = 1) {
+  return typeof value === "number" && Number.isFinite(value) ? value.toFixed(digits) : "--";
 }

@@ -205,6 +205,8 @@ public sealed class DatabaseMissionService(
         var entity = db.MissionDefinitions.SingleOrDefault(item => item.Id == missionId)
             ?? throw new KeyNotFoundException($"Mission '{missionId}' was not found.");
         if (entity.Status == MissionDefinitionStatus.Deleted) return;
+        if (entity.Status == MissionDefinitionStatus.Active)
+            throw new InvalidOperationException("Unset the route from the UAV before deleting it.");
         entity.Status = MissionDefinitionStatus.Deleted;
         entity.UpdatedAt = DateTimeOffset.UtcNow;
         SaveWithConcurrency(db, "Mission was changed by another request.");

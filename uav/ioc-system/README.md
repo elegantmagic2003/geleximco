@@ -4,6 +4,42 @@ Phần mềm thử nghiệm để quản lý đội UAV và Dock tại IOC. Dự
 
 > Đây là khung tham khảo trong khi chưa có specification/ICD chính thức từ UA. Các model, trạng thái và quy tắc lệnh hiện tại không được xem là hợp đồng tích hợp thật.
 
+## Tra cứu log local với Seq
+
+```powershell
+docker compose up -d seq
+powershell -NoProfile -ExecutionPolicy Bypass -File infrastructure/logging/Initialize-Seq.ps1
+```
+
+Mở **http://localhost:5341**, rồi chạy API như bình thường. Seq chỉ mở trên loopback,
+dùng volume `ioc-seq-data`, cấu hình local không yêu cầu đăng nhập. Không dùng cấu hình
+này để mở Seq ra LAN/Internet. Seq Individual dành cho một người dùng local;
+[điều kiện sử dụng](https://datalust.co/pricing) khác khi dùng chung cho đội vận hành.
+
+Script khởi tạo có thể chạy lại, tạo retention 7 ngày và ba signal: **IOC - Commands**,
+**IOC - Warnings and Errors**, **IOC - Slow requests**. Có thể đổi `-RetentionDays` khi
+khởi tạo instance mới; thay đổi policy đã có tại Settings → Retention.
+
+Ví dụ tìm trong Seq:
+
+```text
+Application = 'Ioc.Api' and VehicleId = 'Q20N-01'
+CommandType = 'AMEND_MISSION' and CommandStatus = 'Failed'
+CommandId = 'guid-cua-lenh'
+TraceId = 'ma-tra-log-hien-tren-UI'
+```
+
+Log lệnh có VehicleId/ExecutionId/CommandId, trạng thái, lý do và ElapsedMs; log request
+có TraceId thống nhất với ProblemDetails và header `X-Trace-Id`. UI hiển thị mã tra log
+khi API trả lỗi. SQL thành công và GET polling được lọc; Warning/Error vẫn giữ.
+Các exception ngoài dự kiến có stack trace; từ chối nghiệp vụ chỉ ghi lý do.
+
+API còn ghi file JSON `src/Ioc.Api/logs/ioc-*.clef` (tối đa 7 file × 10 MB) và hàng đợi
+Seq bền vững `logs/seq-buffer*` (giới hạn 50 MB) nếu Seq tạm dừng. Thư mục này không
+được commit. Log PostgreSQL server vẫn xem bằng `docker compose logs database`;
+log truy vấn/lỗi EF Core của API đi vào Seq. Không ghi request body, bearer token hay
+query string vào request log. Xem [tài liệu Seq](https://datalust.co/docs/getting-started).
+
 ## Phạm vi hiện tại
 
 - Hiển thị danh sách nhiều UAV và Dock từ API, không hardcode thiết bị trên frontend.
@@ -95,9 +131,28 @@ Docker volume `ioc-database-data` giữ dữ liệu qua các lần restart conta
 
 Vì task bay của simulator không tồn tại sau khi process API restart, startup hiện đánh dấu execution chưa kết thúc thành `Failed/SIMULATOR_RESTARTED` và command dở dang thành `Unknown`. Snapshot đang ở trạng thái chuyển tiếp được chuẩn hóa khi khởi động: UAV còn trên không chuyển sang `Holding`, UAV dưới đất chuyển sang `Standby`; vị trí, độ cao và pin gần nhất vẫn được giữ lại. Khi tích hợp UA thật, cơ chế này phải được thay bằng bước đối soát trạng thái từ UA.
 
-Simulator dùng khóa riêng cho từng UAV trong toàn bộ thời gian thực thi một command. Request command tiếp theo của cùng UAV phải chờ command trước kết thúc rồi mới được kiểm tra và tiếp nhận; các UAV khác vẫn hoạt động song song. Mission dài hạn không giữ khóa suốt chuyến bay để IOC vẫn có thể gửi lệnh can thiệp. `HOLD`/`RESUME` là interrupt command nên có đường khóa riêng, cho phép tạm dừng cả một RTH đang chạy mà không chờ RTH kết thúc.
+Simulator dùng khóa riêng từng UAV cho command thông thường. `LAND` được phép ngắt RTH:
+hủy tác vụ về trước khi nhận khóa, không chờ bay về xong hay chờ hết timeout tính đường.
+LAND vẫn khả dụng lúc RTH đang tính đường, đang bay hoặc bị HOLD. Kết quả tính đường về
+đến muộn không được tiếp quản lại UAV. Mission dài hạn không giữ khóa suốt chuyến bay;
+`HOLD`/`RESUME` có khóa riêng để can thiệp khi đang bay. Các UAV khác hoạt động song song.
 
 ## RTH và kiểm tra tuyến về
+
+LAND khẩn cấp giữ vị trí để tìm điểm đáp trước khi hạ: xét vùng đất trống có nhãn
+grass/meadow/greenfield/grassland trên OSM và Home Dock còn khả dụng. Mặc định tìm trong
+300 m, chừa bán kính bãi đáp 5 m, loại mặt nước, đường, đường sắt, công trình, cây và vùng
+chưa xác định. Trong các điểm ứng viên được lấy mẫu, ưu tiên điểm gần nhất vượt kiểm tra
+terrain, độ dốc tối đa 5°, hành lang tiếp cận, cột hạ cánh và thời gian bay còn lại; không áp
+ngưỡng pin dự phòng 20% của nhiệm vụ thường cho LAND khẩn cấp. Tìm kiếm giới hạn 20 giây.
+Các giới hạn nằm ở `Preflight:EmergencyLanding*`.
+
+Điểm đã chọn được phát qua telemetry `landingTarget` và hiển thị marker **L**, đường tiếp
+cận trên GIS 2D/3D; Live Monitor có `Xem điểm đáp`. UAV bay tới điểm này ở cao độ đã kiểm
+tra rồi mới hạ, không hạ thẳng tại vị trí trên sông. Không có điểm đạt hoặc thiếu dữ liệu
+thì command Failed và giữ vị trí, không báo Completed hay coi vùng thiếu dữ liệu là đất an toàn.
+Đây là sàng lọc theo bản đồ/DEM cho simulator; OSM không xác nhận người, xe hoặc vật cản
+tạm thời, không thay thế khảo sát bãi đáp và cảm biến của UAV thực.
 
 RTH thủ công giữ UAV tại chỗ trong khi kiểm tra tuyến từ vị trí hiện tại về Home Dock.
 Planner dùng chung nguồn Cesium terrain, OSM Buildings, hành lang ngang và ngưỡng clearance
@@ -193,7 +248,23 @@ Các file `.env.local` đã được Git ignore. Nếu không cấu hình token 
 CesiumJS dùng evaluation token đi kèm thư viện; token này chỉ phù hợp demo và
 có quota, thời hạn do Cesium quy định.
 
-Backend lấy mẫu cao độ ellipsoid dọc tuyến, mặc định mỗi `50 m`, rồi kiểm tra clearance địa hình tối thiểu `30 m`. Kiểm tra công trình lấy footprint và độ cao từ OpenStreetMap qua Overpass; nếu Overpass lỗi thì fallback sang OSM Map API cho vùng tuyến bay nhỏ. Tuyến được lấy mẫu mỗi `5 m`, mở rộng hành lang ngang `5 m` và yêu cầu clearance trên công trình tối thiểu `15 m`. Kết quả OSM chỉ mang tính hỗ trợ vì không đảm bảo có đủ cây cối, dây điện, cần cẩu hoặc vật cản tạm thời.
+Backend lấy mẫu cao độ ellipsoid dọc tuyến, mặc định mỗi `50 m`, rồi kiểm tra clearance địa hình tối thiểu `30 m`. Công trình được đọc từ PostGIS, không gọi Overpass/OSM trong preflight, điều chỉnh tuyến, RTH hoặc LAND. Tuyến được lấy mẫu mỗi `5 m`, mở rộng hành lang ngang `5 m` và yêu cầu clearance trên công trình tối thiểu `15 m`. Kết quả OSM chỉ mang tính hỗ trợ vì không đảm bảo có đủ cây cối, dây điện, cần cẩu hoặc vật cản tạm thời.
+
+### Dữ liệu công trình lưu trong PostGIS
+
+`BuildingDataSyncWorker` đồng bộ vùng `BuildingData:South/West/North/East` mỗi 24 giờ từ OSM Map API, có gzip. Vùng mặc định là khu vực bốn Dock demo: 20.980–21.000° N, 105.845–105.870° E. Mỗi đợt chia thành các ô 0.005° để tránh giới hạn kích thước của nguồn, nên **một đợt/ngày gồm nhiều HTTP request**, không phải một request duy nhất. Timeout `OsmBuildings:RequestTimeoutSeconds` mặc định 30 giây chỉ áp dụng cho tác vụ đồng bộ.
+
+`stored_buildings` lưu footprint PostGIS, chiều cao, cờ ước lượng và cao độ mặt đất ellipsoid lấy từ terrain thực tế. `building_dataset_tiles` lưu vùng phủ, thời điểm đồng bộ/thử tải, lỗi gần nhất và bản OSM dùng chọn điểm đáp. Thay dữ liệu mỗi ô trong một transaction; tải lỗi giữ bản hoàn chỉnh trước đó. Thời điểm đã thử được lưu DB, restart API không tải lại các ô đã thử trong 24 giờ. Nếu API tắt thì tác vụ chạy bù khi khởi động lại. Đồng bộ thủ công để tải lần đầu hoặc thử lại ngay:
+
+```powershell
+dotnet run --project src/Ioc.Api -- --sync-building-data
+```
+
+Lệnh này áp dụng migration và đồng bộ dữ liệu, không khởi động simulator. Các tiến trình đồng bộ dùng chung khóa PostgreSQL để tránh chạy chồng. Thiếu vùng phủ hoặc dữ liệu quá `BuildingData:MaximumAgeHours` (mặc định 48 giờ) sẽ chặn kiểm tra bay với thông báo rõ ràng; không tự gọi nguồn ngoài và không coi vùng thiếu dữ liệu là không có vật cản. Ô đã đồng bộ thành công nhưng không có công trình vẫn là vùng phủ hợp lệ.
+
+GIS 2D/3D lấy cùng dữ liệu qua `GET /api/gis/buildings`, bật/tắt bằng nút `Công trình DB`; giao diện hiển thị thời gian đồng bộ và cảnh báo thiếu/quá hạn dữ liệu. API nhận thêm `south/west/north/east` nếu cần truy vấn một vùng nhỏ. Nền bản đồ, ảnh Google và Cesium terrain vẫn dùng nhà cung cấp tương ứng; dữ liệu công trình đã được tách khỏi các nguồn hiển thị đó.
+
+Kiểm thử PostGIS dùng database riêng có `_e2e_` trong tên: đặt biến `IOC_TEST_DATABASE` thành connection string của database đó rồi chạy `dotnet test`. Không đặt biến này thành database ứng dụng.
 
 Pin được dự tính từ thời gian bay còn lại do telemetry cung cấp, thời lượng mission, thời gian cất/hạ cánh và mức dự phòng `20%`. Các ngưỡng nằm trong section `Preflight` của `appsettings.json`.
 
@@ -300,7 +371,7 @@ Planner có hai chế độ xem dùng chung dữ liệu tọa độ WGS84:
 - `2D` dùng MapLibre để vẽ và chỉnh sửa waypoint.
 - `3D` dùng CesiumJS để kiểm tra không gian tuyến, UAV, Dock và cảnh báo. Chế độ này hiện chỉ để xem, không chỉnh sửa waypoint.
 
-Chế độ 3D ghép Google Photorealistic/terrain imagery với Cesium OSM Buildings. Google hiện chưa công bố 3D surface coverage tại Việt Nam nên riêng Google Tiles thường chỉ cho ảnh phủ trên địa hình; OSM Buildings bổ sung footprint công trình cùng độ cao thật hoặc `estimatedHeight`. Nếu Google không tải được, ứng dụng vẫn giữ OSM Buildings trên Cesium World Terrain. Token đánh giá đi kèm CesiumJS chỉ phù hợp để phát triển nhanh; để demo ổn định, sao chép `web/.env.example` thành `web/.env.local` rồi cấu hình `VITE_CESIUM_ION_TOKEN`. Có thể dùng trực tiếp Google Map Tiles API bằng `VITE_GOOGLE_MAPS_API_KEY`, nhưng Google Cloud project phải bật billing và Map Tiles API. Không commit các token/key này vào repository.
+Chế độ 3D ghép Google imagery với footprint công trình từ PostGIS, dựng theo cao độ mặt đất và đỉnh công trình ellipsoid đã lưu. Nếu Google không tải được, ứng dụng hiển thị công trình trên Cesium World Terrain. Sao chép `web/.env.example` thành `web/.env.local` rồi cấu hình `VITE_CESIUM_ION_TOKEN`. Có thể dùng trực tiếp Google Map Tiles API bằng `VITE_GOOGLE_MAPS_API_KEY`, nhưng Google Cloud project phải bật billing và Map Tiles API. Không commit các token/key này vào repository.
 
 ### Cao độ dùng chung
 
@@ -347,7 +418,8 @@ Mỗi UAV có tối đa một tuyến được gắn (`Active`), hoặc chưa g�
 Chỉ tuyến Draft được chỉnh sửa. Nút `Gỡ tuyến khỏi UAV` đưa tuyến về Draft, UAV có thể chưa
 gắn tuyến nào. Sau khi sửa và lưu, chọn `Gắn tuyến cho UAV` rồi mới bắt đầu. Gắn tuyến khác
 tự đưa tuyến trước về Draft; tuyến Inactive cũ có nút `Chuyển về bản nháp`. Lưu thay đổi tăng
-phiên bản cho lần bay tiếp theo; nút Lưu chỉ sáng khi nội dung khác bản lưu. Nút `Xóa tuyến` gỡ tuyến khỏi danh sách lập kế hoạch,
+phiên bản cho lần bay tiếp theo; nút Lưu chỉ sáng khi nội dung khác bản lưu. Phải gỡ tuyến khỏi
+UAV trước khi xóa; UI khóa nút Xóa và API từ chối xóa tuyến Active. Nút `Xóa tuyến` gỡ tuyến khỏi danh sách lập kế hoạch,
 giữ dữ liệu tham chiếu của lịch sử và chuyến bay đang chạy. Sửa chuyến bay hiện tại dùng
 `Điều chỉnh tuyến trên GIS` từ Live Monitor.
 

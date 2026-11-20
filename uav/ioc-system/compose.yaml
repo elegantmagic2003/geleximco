@@ -17,6 +17,23 @@ services:
     volumes:
       - ioc-database-data:/var/lib/postgresql/data
 
+  seq:
+    image: public.ecr.aws/datalust/seq:2026.1
+    container_name: ioc-seq
+    restart: unless-stopped
+    environment:
+      ACCEPT_EULA: "Y"
+      SEQ_FIRSTRUN_NOAUTHENTICATION: "True"
+    ports:
+      - "127.0.0.1:5341:80"
+    volumes:
+      - ioc-seq-data:/data
+    healthcheck:
+      test: ["CMD", "/seqsvr/Client/seqcli", "node", "health", "-s", "http://localhost"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
   media-gateway:
     image: bluenviron/mediamtx:1.21.3
     container_name: ioc-media-gateway
@@ -34,4 +51,5 @@ services:
 
 volumes:
   ioc-database-data:
+  ioc-seq-data:
 

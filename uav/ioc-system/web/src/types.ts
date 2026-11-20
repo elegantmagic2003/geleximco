@@ -78,6 +78,13 @@ export interface DockSummary {
   occupiedVehicleId?: string;
 }
 
+export interface LandingTarget {
+  latitude: number;
+  longitude: number;
+  altitudeMeters: number;
+  source: string;
+}
+
 export interface VehicleTelemetry {
   vehicleId: string;
   timestamp: string;
@@ -92,6 +99,7 @@ export interface VehicleTelemetry {
   amslAltitudeMeters?: number;
   terrainElevationMeters?: number;
   terrainClearanceMeters?: number;
+  landingTarget?: LandingTarget | null;
   verticalSpeedMetersPerSecond?: number;
   pitchDegrees?: number;
   rollDegrees?: number;
@@ -372,4 +380,18 @@ export interface MissionValidationResult {
   errors: string[];
   estimatedDistanceMeters: number;
   estimatedDurationSeconds: number;
+}
+
+export interface StoredBuildingCollection {
+  type: "FeatureCollection";
+  complete: boolean;
+  stale: boolean;
+  syncedAt: string | null;
+  failedTiles: number;
+  features: Array<{
+    type: "Feature";
+    id: string;
+    properties: { height: number; ground: number; roof: number; estimated: boolean };
+    geometry: { type: "MultiPolygon"; coordinates: number[][][][] };
+  }>;
 }

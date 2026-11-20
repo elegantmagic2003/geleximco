@@ -43,7 +43,7 @@ public sealed class ReturnHomeCommandTests
         await fixture.Gateway.SendCommandAsync("UAV", "RTH", "rth", default);
         await WaitFor(() => fixture.Store.Commands.Values.Any(c => c.Message!.Contains("RTH preflight:")));
         Assert.Equal(VehicleFlightState.Holding, fixture.Gateway.GetTelemetry("UAV")!.FlightState);
-        Assert.Empty(fixture.Gateway.GetAvailableCommands("UAV"));
+        Assert.Equal("LAND", Assert.Single(fixture.Gateway.GetAvailableCommands("UAV")).Type);
         Assert.All(fixture.Store.History, t => Assert.Equal(0, t.Longitude));
         ready.SetResult(new ReturnHomePlan([
             new(0.0005, 0, 235), new(0.0005, 0.004, 235), new(0, 0.004, 235)], true));
@@ -88,6 +88,58 @@ public sealed class ReturnHomeCommandTests
         Assert.Equal(VehicleFlightState.Holding, fixture.Gateway.GetTelemetry("UAV")!.FlightState);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Emergency_land_interrupts_planning_even_when_planner_ignores_cancellation(bool automaticReturn)
+    {
+        var ready = new TaskCompletionSource<ReturnHomePlan>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var fixture = new Fixture(new Planner((_, _) => ready.Task), 1000, onGround: automaticReturn);
+        if (automaticReturn)
+        {
+            var now = DateTimeOffset.UtcNow;
+            var mission = new MissionDefinition(Guid.NewGuid(), "Patrol", "UAV", "HOME", MissionType.Patrol, 1,
+                MissionDefinitionStatus.Active, [new(1, 0, 0, 180)], 1000, 200, now, now);
+            var execution = fixture.Executions.Create(mission);
+            await fixture.Gateway.StartMissionAsync(mission, execution.Id, "mission", default);
+        }
+        else await fixture.Gateway.SendCommandAsync("UAV", "RTH", "rth", default);
+        await WaitFor(() => fixture.Gateway.GetTelemetry("UAV")!.FlightState == VehicleFlightState.Holding &&
+            fixture.Gateway.GetAvailableCommands("UAV").Count == 1);
+        Assert.Contains(fixture.Gateway.GetAvailableCommands("UAV"), c => c.Type == "LAND");
+        var land = await fixture.Gateway.SendCommandAsync("UAV", "LAND", "emergency", default)
+            .WaitAsync(TimeSpan.FromSeconds(2));
+        await WaitFor(() => fixture.Store.Commands[land.Id].Status == CommandStatus.Completed);
+        Assert.False(fixture.Gateway.GetTelemetry("UAV")!.InAir);
+        Assert.Equal(100, fixture.Gateway.GetTelemetry("UAV")!.AltitudeMeters);
+        ready.SetResult(new ReturnHomePlan([new(0, 0.004, 235)], false));
+        await Task.Delay(100);
+        Assert.Equal(0, fixture.Gateway.GetTelemetry("UAV")!.Longitude);
+        Assert.False(fixture.Gateway.GetTelemetry("UAV")!.InAir);
+        Assert.DoesNotContain(fixture.Store.Commands.Values, c => c.Type == "RTH" && c.Status == CommandStatus.Completed);
+        if (automaticReturn) Assert.Equal(MissionExecutionStatus.Aborted, Assert.Single(fixture.Executions.GetExecutions()).Status);
+        else Assert.Contains(fixture.Store.Commands.Values, c => c.Type == "RTH" && c.Status == CommandStatus.Cancelled);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Emergency_land_interrupts_flying_or_paused_manual_return(bool paused)
+    {
+        using var fixture = new Fixture(new Planner((_, _) => Task.FromResult(new ReturnHomePlan([new(0, 0.004, 180)], false))), 20);
+        await fixture.Gateway.SendCommandAsync("UAV", "RTH", "rth", default);
+        await WaitFor(() => fixture.Gateway.GetTelemetry("UAV")!.FlightState == VehicleFlightState.Returning);
+        if (paused) await fixture.Gateway.SendCommandAsync("UAV", "HOLD", "hold", default);
+        Assert.Contains(fixture.Gateway.GetAvailableCommands("UAV"), c => c.Type == "LAND");
+        var land = await fixture.Gateway.SendCommandAsync("UAV", "LAND", "emergency", default).WaitAsync(TimeSpan.FromSeconds(2));
+        var position = fixture.Gateway.GetTelemetry("UAV")!;
+        await WaitFor(() => fixture.Store.Commands[land.Id].Status == CommandStatus.Completed);
+        Assert.Equal(position.Longitude, fixture.Gateway.GetTelemetry("UAV")!.Longitude);
+        Assert.False(fixture.Gateway.GetTelemetry("UAV")!.InAir);
+        Assert.Contains(fixture.Store.Commands.Values, c => c.Type == "RTH" && c.Status == CommandStatus.Cancelled);
+        Assert.Equal(land.Id, (await fixture.Gateway.SendCommandAsync("UAV", "LAND", "emergency", default)).Id);
+    }
+
     internal static async Task WaitFor(Func<bool> condition)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
@@ -106,7 +158,8 @@ public sealed class ReturnHomeCommandTests
         public Store Store { get; }
         public InMemoryMissionExecutionService Executions { get; } = new();
         public SimulatedUaGateway Gateway { get; }
-        public Fixture(IReturnHomeRoutePlanner planner, double timeScale = 1, bool onGround = false, IExecutionRoutePreflight? preflight = null)
+        public Fixture(IReturnHomeRoutePlanner planner, double timeScale = 1, bool onGround = false, IExecutionRoutePreflight? preflight = null,
+            IEmergencyLandingPlanner? landingPlanner = null)
         {
             Store = new Store(onGround);
             var services = new ServiceCollection();
@@ -116,7 +169,7 @@ public sealed class ReturnHomeCommandTests
             Gateway = new SimulatedUaGateway(_services.GetRequiredService<IHubContext<TelemetryHub>>(),
                 Executions, Store, Store, new UnusedTerrain(),
                 Options.Create(new SimulatorOptions { TimeScale = timeScale, PositionUpdateIntervalMilliseconds = 50 }),
-                Options.Create(new PreflightOptions()), planner, preflight);
+                Options.Create(new PreflightOptions()), planner, preflight, landingPlanner ?? new VerifiedTestPad());
         }
         public void Dispose() { Gateway.Dispose(); _services.Dispose(); }
     }
@@ -126,6 +179,12 @@ public sealed class ReturnHomeCommandTests
         public Task<IReadOnlyList<TerrainElevationSample>> SampleAsync(IReadOnlyList<GeoCoordinate> positions,
             CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<TerrainElevationSample>>(
                 positions.Select(p => new TerrainElevationSample(p.Latitude, p.Longitude, 100)).ToArray());
+    }
+
+    private sealed class VerifiedTestPad : IEmergencyLandingPlanner
+    {
+        public Task<LandingTarget> PlanAsync(VehicleTelemetry telemetry, DockSummary home, CancellationToken cancellationToken) =>
+            Task.FromResult(new LandingTarget(telemetry.Latitude, telemetry.Longitude, 100, "Verified test pad"));
     }
 
     internal sealed class Store(bool onGround) : IVehicleCommandStore, ISimulatorStateStore

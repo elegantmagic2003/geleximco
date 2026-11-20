@@ -3,6 +3,26 @@ using NetTopologySuite.Geometries;
 
 namespace Ioc.Api.Persistence;
 
+public sealed class BuildingDatasetTile
+{
+    public required string Id { get; set; }
+    public required Polygon Bounds { get; set; }
+    public string? SourceXml { get; set; }
+    public DateTimeOffset? SyncedAt { get; set; }
+    public DateTimeOffset? AttemptedAt { get; set; }
+    public string? LastError { get; set; }
+}
+
+public sealed class StoredBuilding
+{
+    public required string TileId { get; set; }
+    public required string OsmId { get; set; }
+    public required Geometry Footprint { get; set; }
+    public double HeightMeters { get; set; }
+    public bool HeightEstimated { get; set; }
+    public double GroundEllipsoidHeightMeters { get; set; }
+}
+
 public sealed class VehicleEntity
 {
     public required string Id { get; set; }

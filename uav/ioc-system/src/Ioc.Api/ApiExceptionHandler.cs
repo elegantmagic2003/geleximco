@@ -3,6 +3,7 @@ using Ioc.Api.Services;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using System.Diagnostics;
 
 namespace Ioc.Api;
 
@@ -29,7 +30,7 @@ public sealed class ApiExceptionHandler(ILogger<ApiExceptionHandler> logger) : I
         if (status >= 500)
             logger.LogError(exception, "Unhandled API error for {Method} {Path}.", httpContext.Request.Method, httpContext.Request.Path);
         else
-            logger.LogInformation(exception, "API request rejected with status {StatusCode}.", status);
+            logger.LogWarning("API request rejected with status {StatusCode}: {Reason}.", status, detail);
 
         var problem = new ProblemDetails
         {
@@ -38,7 +39,7 @@ public sealed class ApiExceptionHandler(ILogger<ApiExceptionHandler> logger) : I
             Detail = detail,
             Instance = httpContext.Request.Path
         };
-        problem.Extensions["traceId"] = httpContext.TraceIdentifier;
+        problem.Extensions["traceId"] = Activity.Current?.TraceId.ToString() ?? httpContext.TraceIdentifier;
         if (exception is PreflightRejectedException preflight)
             problem.Extensions["assessment"] = preflight.Assessment;
         if (exception is MissionValidationException missionValidation)

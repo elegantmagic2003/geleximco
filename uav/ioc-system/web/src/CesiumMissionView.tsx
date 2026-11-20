@@ -7,7 +7,8 @@ import {
   ConstantPositionProperty,
   ConstantProperty,
   createGooglePhotorealistic3DTileset,
-  createOsmBuildingsAsync,
+  GeoJsonDataSource,
+  ColorMaterialProperty,
   HeightReference,
   ImageryLayer,
   Ion,
@@ -20,6 +21,7 @@ import {
 } from "cesium";
 import "cesium/Build/Cesium/Widgets/widgets.css";
 import type {
+  StoredBuildingCollection,
   DockSummary,
   MissionWaypointInput,
   TrafficAlert,
@@ -35,7 +37,8 @@ interface CesiumMissionViewProps {
   waypoints: MissionWaypointInput[];
   homeDock?: DockSummary;
   selectedVehicleId: string;
-  visibleLayers: { vehicles: boolean; docks: boolean; alerts: boolean };
+  visibleLayers: { vehicles: boolean; docks: boolean; alerts: boolean; buildings: boolean };
+  buildingData: StoredBuildingCollection | null;
 }
 
 function vehicleDisplayPosition(telemetry: VehicleTelemetry) {
@@ -65,6 +68,7 @@ export default function CesiumMissionView({
   homeDock,
   selectedVehicleId,
   visibleLayers,
+  buildingData,
 }: CesiumMissionViewProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const viewerRef = useRef<Viewer | null>(null);
@@ -114,7 +118,7 @@ export default function CesiumMissionView({
     const managedTilesets: Array<{ maximumScreenSpaceError: number }> = [];
     const lowerDetailWhileMoving = () => {
       viewer.resolutionScale = 0.85;
-      managedTilesets.forEach((tileset) => { tileset.maximumScreenSpaceError = 24; });
+      managedTilesets.forEach((tileset) => { tileset.maximumScreenSpaceError = 16; });
     };
     const restoreDetailAfterMoving = () => {
       viewer.resolutionScale = 1;
@@ -168,43 +172,15 @@ export default function CesiumMissionView({
         if (viewer.scene.skyAtmosphere) viewer.scene.skyAtmosphere.show = true;
         googleLoaded = true;
       } catch (photorealisticError) {
-        console.warn("Google Photorealistic 3D Tiles could not be loaded; using OSM Buildings.", photorealisticError);
+        console.warn("Google Photorealistic 3D Tiles could not be loaded; using terrain and stored building footprints.", photorealisticError);
         googleErrorMessage = photorealisticError instanceof Error
           ? photorealisticError.message
           : "UNKNOWN ERROR";
       }
 
-      try {
-        // Google has terrain but no published 3D surface coverage in Vietnam.
-        // OSM Buildings supplies extruded footprints and estimated heights.
-        const buildings = await createOsmBuildingsAsync({
-          defaultColor: Color.fromCssColorString("#c4c8c4"),
-          enableShowOutline: true,
-          showOutline: true,
-        });
-        if (disposed || viewer.isDestroyed()) {
-          buildings.destroy();
-          return;
-        }
-
-        buildings.maximumScreenSpaceError = 16;
-        viewer.scene.primitives.add(buildings);
-        managedTilesets.push(buildings);
-        setSceneStatus(
-          googleLoaded
-            ? `GOOGLE IMAGERY + OSM 3D BUILDINGS${googleMapsApiKey || token ? "" : " · EVALUATION TOKEN"}`
-            : `OSM 3D BUILDINGS · GOOGLE: ${googleErrorMessage?.toUpperCase() ?? "UNAVAILABLE"}`,
-        );
-      } catch (buildingsError) {
-        console.error("Cesium OSM Buildings could not be loaded.", buildingsError);
-        if (!disposed) {
-          setSceneStatus(
-            googleLoaded
-              ? "GOOGLE TERRAIN · OSM BUILDINGS UNAVAILABLE"
-              : "3D CONTENT UNAVAILABLE · CHECK TOKEN / NETWORK",
-          );
-        }
-      }
+      if (!disposed) setSceneStatus(googleLoaded
+        ? "GOOGLE IMAGERY + POSTGIS BUILDINGS"
+        : `CESIUM TERRAIN + POSTGIS BUILDINGS | GOOGLE: ${googleErrorMessage ?? "UNAVAILABLE"}`);
     };
     // React Strict Mode mounts, cleans up and mounts effects again in
     // development. Deferring the request lets the probe mount cancel before
@@ -350,6 +326,48 @@ export default function CesiumMissionView({
       });
     });
   }, [alerts, visibleLayers.alerts]);
+
+  useEffect(() => {
+    const viewer = viewerRef.current;
+    if (!viewer || !buildingData || !visibleLayers.buildings) return;
+    let disposed = false;
+    let layer: GeoJsonDataSource | undefined;
+    void GeoJsonDataSource.load(buildingData).then(async (data) => {
+      if (disposed || viewer.isDestroyed()) return;
+      data.entities.values.forEach((entity) => {
+        const properties = entity.properties?.getValue(viewer.clock.currentTime);
+        if (!entity.polygon || !properties) return;
+        entity.polygon.height = new ConstantProperty(properties.ground);
+        entity.polygon.extrudedHeight = new ConstantProperty(properties.roof);
+        entity.polygon.heightReference = new ConstantProperty(HeightReference.NONE);
+        entity.polygon.extrudedHeightReference = new ConstantProperty(HeightReference.NONE);
+        entity.polygon.material = new ColorMaterialProperty(Color.fromCssColorString(properties.estimated ? "#b4aa91" : "#c4c8c4"));
+      });
+      layer = data;
+      await viewer.dataSources.add(data);
+      if (disposed && !viewer.isDestroyed()) viewer.dataSources.remove(data, true);
+    }).catch((error) => { if (!disposed) console.error("Stored building layer could not be loaded", error); });
+    return () => { disposed = true; if (layer && !viewer.isDestroyed()) viewer.dataSources.remove(layer, true); };
+  }, [buildingData, visibleLayers.buildings]);
+
+  useEffect(() => {
+    const viewer = viewerRef.current;
+    if (!viewer || viewer.isDestroyed()) return;
+    removeEntitiesByPrefix(viewer, "emergency-landing-");
+    const telemetry = vehicleTelemetry[selectedVehicleId];
+    const target = telemetry?.landingTarget;
+    if (!target) return;
+    viewer.entities.add({ id: "emergency-landing-target", name: "Điểm đáp khẩn cấp",
+      position: Cartesian3.fromDegrees(target.longitude, target.latitude, target.altitudeMeters),
+      point: { pixelSize: 14, color: Color.ORANGE, outlineColor: Color.WHITE, outlineWidth: 2, disableDepthTestDistance: Number.POSITIVE_INFINITY },
+      label: { text: "L · Điểm đáp khẩn cấp", font: "13px sans-serif", pixelOffset: new Cartesian2(0, -22), disableDepthTestDistance: Number.POSITIVE_INFINITY },
+    });
+    if (telemetry.inAir) viewer.entities.add({ id: "emergency-landing-approach", polyline: {
+      positions: Cartesian3.fromDegreesArrayHeights([telemetry.longitude, telemetry.latitude, telemetry.altitudeMeters,
+        target.longitude, target.latitude, telemetry.altitudeMeters, target.longitude, target.latitude, target.altitudeMeters]),
+      width: 3, material: Color.ORANGE,
+    } });
+  }, [selectedVehicleId, vehicleTelemetry, terrainRevision]);
 
   useEffect(() => {
     const viewer = viewerRef.current;
