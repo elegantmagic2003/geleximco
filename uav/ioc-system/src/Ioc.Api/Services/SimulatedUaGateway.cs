@@ -10,9 +10,6 @@ namespace Ioc.Api.Services;
 
 public sealed partial class SimulatedUaGateway : BackgroundService, IUaGateway
 {
-    private const double ClimbSpeedMetersPerSecond = 8;
-    private const double DescentSpeedMetersPerSecond = 5;
-
     private class FlightOperationContext(Guid? executionId)
     {
         private readonly object _pauseSync = new();
@@ -116,7 +113,7 @@ public sealed partial class SimulatedUaGateway : BackgroundService, IUaGateway
         new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _commandLocks =
         new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConcurrentDictionary<string, CancellationTokenSource> _returnHomeCommands =
+    private readonly ConcurrentDictionary<string, CancellationTokenSource> _interruptibleCommands =
         new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, MissionRunContext> _missionRuns =
         new(StringComparer.OrdinalIgnoreCase);
@@ -412,12 +409,12 @@ public sealed partial class SimulatedUaGateway : BackgroundService, IUaGateway
         {
             if (!GetAvailableCommands(vehicleId).Any(command => command.Type == "LAND"))
                 throw new ArgumentException("LAND is not available in the current vehicle state.");
-            // Cancel the RTH owner before waiting for its lock, including a planning request
+            // Cancel the TAKEOFF/RTH owner before waiting for its lock, including a request
             // that acquired the lock but has not registered its cancellation source yet.
             while (!await commandLock.WaitAsync(TimeSpan.FromMilliseconds(25), cancellationToken))
-                if (_returnHomeCommands.TryGetValue(vehicleId, out var returning))
+                if (_interruptibleCommands.TryGetValue(vehicleId, out var returning))
                     lock (returning)
-                        if (_returnHomeCommands.TryGetValue(vehicleId, out var current) && ReferenceEquals(current, returning))
+                        if (_interruptibleCommands.TryGetValue(vehicleId, out var current) && ReferenceEquals(current, returning))
                             returning.Cancel();
         }
         else await commandLock.WaitAsync(cancellationToken);
@@ -805,7 +802,7 @@ public sealed partial class SimulatedUaGateway : BackgroundService, IUaGateway
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            command = UpdateCommand(command, CommandStatus.Cancelled, "RTH interrupted by emergency LAND.");
+            command = UpdateCommand(command, CommandStatus.Cancelled, $"{command.Type} interrupted by emergency LAND.");
             await PublishCommandAsync(command, CancellationToken.None);
         }
         catch (OperationCanceledException) when (command.Type == "LAND")
@@ -853,7 +850,7 @@ public sealed partial class SimulatedUaGateway : BackgroundService, IUaGateway
     {
         using var scope = CommandLogScope(command);
         var interruption = new CancellationTokenSource();
-        if (command.Type == "RTH") _returnHomeCommands[command.VehicleId] = interruption;
+        if (command.Type is "TAKEOFF" or "RTH") _interruptibleCommands[command.VehicleId] = interruption;
         try
         {
             await ExecuteCommandAsync(command, interruption.Token);
@@ -862,7 +859,7 @@ public sealed partial class SimulatedUaGateway : BackgroundService, IUaGateway
         {
             lock (interruption)
             {
-                if (command.Type == "RTH") _returnHomeCommands.TryRemove(command.VehicleId, out _);
+                if (command.Type is "TAKEOFF" or "RTH") _interruptibleCommands.TryRemove(command.VehicleId, out _);
                 interruption.Dispose();
             }
             commandLock.Release();
@@ -1025,9 +1022,9 @@ public sealed partial class SimulatedUaGateway : BackgroundService, IUaGateway
             targetLongitude);
         var horizontalDurationSeconds = distanceMeters / Math.Max(speed, 1);
         var verticalSpeed = targetAltitude >= start.AltitudeMeters
-            ? ClimbSpeedMetersPerSecond
-            : DescentSpeedMetersPerSecond;
-        var verticalDurationSeconds = Math.Abs(targetAltitude - start.AltitudeMeters) / verticalSpeed;
+            ? _preflightOptions.ClimbSpeedMetersPerSecond
+            : _preflightOptions.DescentSpeedMetersPerSecond;
+        var verticalDurationSeconds = Math.Abs(targetAltitude - start.AltitudeMeters) / Math.Max(verticalSpeed, 0.1);
         var realDurationSeconds = Math.Max(horizontalDurationSeconds, verticalDurationSeconds);
         var verticalSpeedMetersPerSecond = realDurationSeconds <= 0
             ? 0
@@ -1100,7 +1097,7 @@ public sealed partial class SimulatedUaGateway : BackgroundService, IUaGateway
         await ChangeAltitudeAsync(
             vehicleId,
             takeoffAltitude,
-            ClimbSpeedMetersPerSecond,
+            _preflightOptions.ClimbSpeedMetersPerSecond,
             VehicleFlightState.TakingOff,
             cancellationToken,
             operation);
@@ -1139,7 +1136,7 @@ public sealed partial class SimulatedUaGateway : BackgroundService, IUaGateway
         await ChangeAltitudeAsync(
             vehicleId,
             homeHeight,
-            DescentSpeedMetersPerSecond,
+            _preflightOptions.DescentSpeedMetersPerSecond,
             VehicleFlightState.Landing,
             cancellationToken,
             operation);
@@ -1233,7 +1230,7 @@ public sealed partial class SimulatedUaGateway : BackgroundService, IUaGateway
             UpdateVehicle(vehicleId, current => current with { FlightState = VehicleFlightState.Returning });
             var returnAltitude = plan.Legs[0].AltitudeMeters;
             if (GetTelemetry(vehicleId)!.AltitudeMeters < returnAltitude)
-                await ChangeAltitudeAsync(vehicleId, returnAltitude, ClimbSpeedMetersPerSecond,
+                await ChangeAltitudeAsync(vehicleId, returnAltitude, _preflightOptions.ClimbSpeedMetersPerSecond,
                     VehicleFlightState.Returning, cancellationToken, operation);
             foreach (var leg in plan.Legs)
             {

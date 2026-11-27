@@ -140,6 +140,24 @@ public sealed class ReturnHomeCommandTests
         Assert.Equal(land.Id, (await fixture.Gateway.SendCommandAsync("UAV", "LAND", "emergency", default)).Id);
     }
 
+    [Theory]
+    [InlineData(VehicleFlightState.Armed)]
+    [InlineData(VehicleFlightState.TakingOff)]
+    public async Task Emergency_land_interrupts_manual_takeoff(VehicleFlightState phase)
+    {
+        using var fixture = new Fixture(new Planner((_, _) => throw new InvalidOperationException("RTH should not run")), onGround: true);
+        var takeoff = await fixture.Gateway.SendCommandAsync("UAV", "TAKEOFF", "takeoff", default);
+        await WaitFor(() => fixture.Gateway.GetTelemetry("UAV")!.FlightState == phase);
+        Assert.Contains(fixture.Gateway.GetAvailableCommands("UAV"), c => c.Type == "LAND");
+
+        var land = await fixture.Gateway.SendCommandAsync("UAV", "LAND", "emergency", default)
+            .WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Equal(CommandStatus.Cancelled, fixture.Store.Commands[takeoff.Id].Status);
+        await WaitFor(() => fixture.Store.Commands[land.Id].Status == CommandStatus.Completed);
+        Assert.False(fixture.Gateway.GetTelemetry("UAV")!.InAir);
+        Assert.DoesNotContain(fixture.Store.History, t => t.AltitudeMeters >= 130);
+    }
+
     internal static async Task WaitFor(Func<bool> condition)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));

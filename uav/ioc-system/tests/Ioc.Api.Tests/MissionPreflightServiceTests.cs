@@ -67,6 +67,37 @@ public sealed class MissionPreflightServiceTests
         Assert.Contains(result.Checks, check => check.Code == "BUILDING_CLEARANCE" && check.Status == PreflightCheckStatus.Failed);
     }
 
+    [Fact]
+    public async Task Rejects_vertical_route_that_exceeds_remaining_endurance()
+    {
+        var fixture = new PreflightFixture(remainingFlightTimeSeconds: 180);
+        var mission = fixture.Mission with
+        {
+            Waypoints = Enumerable.Range(0, 8).Select(i => new MissionWaypoint(i + 1,
+                20.9912, 105.8614, i % 2 == 0 ? 500 : 80, AltitudeReference.Wgs84Ellipsoid, 10, 0)).ToArray()
+        };
+
+        var result = await fixture.Service.AssessAsync(mission);
+
+        Assert.Equal(PreflightDecision.Rejected, result.Decision);
+        Assert.True(result.EstimatedFlightTimeSeconds >= 546);
+        Assert.Contains(result.Checks, c => c.Code == "BATTERY_RESERVE" && c.Status == PreflightCheckStatus.Failed);
+    }
+
+    [Theory]
+    [InlineData(true, true, true)]
+    [InlineData(false, false, true)]
+    [InlineData(false, true, false)]
+    public async Task Rejects_start_away_from_dock_or_without_pad_confirmation(bool away, bool aligned, bool occupied)
+    {
+        var fixture = new PreflightFixture(awayFromDock: away, dockAligned: aligned, dockOccupied: occupied);
+
+        var result = await fixture.Service.AssessActiveMissionAsync(fixture.Vehicle.Id);
+
+        Assert.Equal(PreflightDecision.Rejected, result.Decision);
+        Assert.Contains(result.Checks, c => c.Code == "TAKEOFF_POSITION" && c.Status == PreflightCheckStatus.Failed);
+    }
+
     private sealed class PreflightFixture
     {
         public PreflightFixture(
@@ -74,7 +105,8 @@ public sealed class MissionPreflightServiceTests
             int remainingFlightTimeSeconds = 1080,
             PreflightDecision uaDecision = PreflightDecision.Accepted,
             Func<GeoCoordinate, int, int, double>? terrainHeight = null,
-            double obstacleHeightMeters = 0)
+            double obstacleHeightMeters = 0,
+            bool awayFromDock = false, bool dockAligned = true, bool dockOccupied = true)
         {
             var now = DateTimeOffset.UtcNow;
             Mission = new MissionDefinition(
@@ -93,7 +125,7 @@ public sealed class MissionPreflightServiceTests
                 FlightState = VehicleFlightState.Docked,
                 Armed = false,
                 InAir = false,
-                Latitude = 20.9912,
+                Latitude = awayFromDock ? 21.05 : 20.9912,
                 Longitude = 105.8614,
                 AltitudeMeters = 0,
                 GroundSpeedMetersPerSecond = 0,
@@ -125,14 +157,14 @@ public sealed class MissionPreflightServiceTests
                 PowerState = DockPowerState.Grid,
                 NetworkState = ConnectivityState.Connected,
                 ControllerHealth = DeviceHealthState.Healthy,
-                VehiclePositionState = DockVehiclePositionState.Aligned,
+                VehiclePositionState = dockAligned ? DockVehiclePositionState.Aligned : DockVehiclePositionState.Misaligned,
                 PadClear = true,
                 WeatherSafe = true,
                 InternalTemperatureCelsius = 25,
                 InternalHumidityPercent = 60,
                 WindSpeedMetersPerSecond = 2,
                 Raining = false,
-                OccupiedVehicleId = Vehicle.Id
+                OccupiedVehicleId = dockOccupied ? Vehicle.Id : null
             };
 
             var gateway = new FakeGateway(Vehicle, telemetry, dock, dockTelemetry, uaDecision);

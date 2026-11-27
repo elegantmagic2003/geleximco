@@ -3,6 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { getActiveMissionExecution, getAvailableCommands, getCommands, sendCommand } from "./api";
 import type { AvailableCommand, MissionExecution, VehicleCommand, VehicleSummary, VehicleTelemetry } from "./types";
 import monitorPlaceholder from "./assets/uav-monitor-placeholder.jpg";
+import { useAuth } from "./app/AuthContext";
 
 function formatMetric(value: number | undefined, digits = 0) {
   return value === undefined ? "--" : value.toFixed(digits);
@@ -22,6 +23,9 @@ export default function LiveMonitor({
   vehicleTelemetry: Record<string, VehicleTelemetry>;
   videoUrlByVehicle?: Record<string, string>;
 }) {
+  const { can } = useAuth();
+  const canReadExecution = can("executions.read");
+  const canReadHistory = can("commands.read");
   const [searchParams, setSearchParams] = useSearchParams();
   const vehicleId = searchParams.get("vehicleId") ?? vehicles[0]?.id ?? "";
   const [executionState, setExecution] = useState<MissionExecution | null>(null);
@@ -51,14 +55,15 @@ export default function LiveMonitor({
       const revision = ++refreshRevisionRef.current;
       try {
         const [next, commands, history] = await Promise.all([
-          getActiveMissionExecution(vehicleId),
+          canReadExecution ? getActiveMissionExecution(vehicleId).catch(() => null) : Promise.resolve(null),
           getAvailableCommands(vehicleId),
-          getCommands(vehicleId),
+          canReadHistory ? getCommands(vehicleId).catch(() => []) : Promise.resolve([]),
         ]);
         if (!cancelled && revision === refreshRevisionRef.current) {
           setExecution(next);
           setAvailability({ vehicleId, commands });
           setLastCommand(history[0] ?? null);
+          setError(null);
         }
       } catch (reason) {
         if (!cancelled && revision === refreshRevisionRef.current) {
@@ -73,7 +78,7 @@ export default function LiveMonitor({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [vehicleId]);
+  }, [vehicleId, canReadExecution, canReadHistory]);
 
   const vehicle = vehicles.find((item) => item.id === vehicleId);
   const telemetry = vehicle ? vehicleTelemetry[vehicle.id] : undefined;
@@ -102,7 +107,7 @@ export default function LiveMonitor({
       setLastCommand(await sendCommand(vehicle.id, command.type));
       // Refresh permissions before enabling controls again; telemetry arrives separately.
       const [next, available] = await Promise.all([
-        getActiveMissionExecution(vehicle.id),
+        canReadExecution ? getActiveMissionExecution(vehicle.id).catch(() => null) : Promise.resolve(null),
         getAvailableCommands(vehicle.id),
       ]);
       setExecution(next);

@@ -6,14 +6,15 @@ using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
-using Serilog.Context;
 
 namespace Ioc.Api.Security;
 
 public static class IocAuthentication
 {
     public const string Admin = "Admin";
+    private static readonly object CsrfRejected = new();
 
     public static IServiceCollection AddIocAuthentication(this IServiceCollection services, bool development)
     {
@@ -52,6 +53,7 @@ public static class IocAuthentication
                 _ => new FixedWindowRateLimiterOptions { PermitLimit = 15, Window = TimeSpan.FromMinutes(1) }));
         });
         services.AddSingleton<AccountConnections>();
+        services.AddSingleton<SecurityRejectionLog>();
         return services;
     }
 
@@ -96,31 +98,53 @@ public static class IocAuthentication
 
     public static IApplicationBuilder UseIocAudit(this IApplicationBuilder app) => app.Use(async (context, next) =>
     {
-        using var userLog = LogContext.PushProperty("UserId", context.User.FindFirstValue(ClaimTypes.NameIdentifier));
-        var mediaRead = context.Request.Path.StartsWithSegments("/api/media") && (HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method));
-        if (!context.Request.Path.StartsWithSegments("/api") || (!mediaRead && (HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method))) || HttpMethods.IsOptions(context.Request.Method))
-        { await next(); return; }
-        await using var db = await context.RequestServices.GetRequiredService<IDbContextFactory<IocDbContext>>().CreateDbContextAsync();
-        var entry = new AuditEvent
-        {
-            Method = context.Request.Method, Path = context.Request.Path.ToString()[..Math.Min(context.Request.Path.ToString().Length, 1000)],
-            TraceId = Activity.Current?.TraceId.ToString() ?? context.TraceIdentifier,
-            Timestamp = DateTimeOffset.UtcNow
-        };
-        db.AuditEvents.Add(entry);
-        await db.SaveChangesAsync(); // Persist the attempt before executing a mutation.
+        var timestamp = DateTimeOffset.UtcNow;
+        var mappedEndpoint = context.GetEndpoint() is RouteEndpoint;
         var completed = false;
         try { await next(); completed = true; }
         finally
         {
-            entry.ActorId = Guid.TryParse(context.User.FindFirstValue(ClaimTypes.NameIdentifier), out var id) ? id : null;
-            entry.ActorName = context.User.Identity?.Name;
-            entry.StatusCode = completed ? context.Response.StatusCode : 500;
-            entry.ResourceLocation = context.Response.Headers.Location.ToString();
-            try { await db.SaveChangesAsync(); }
-            catch (Exception e) { context.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("Audit").LogCritical(e, "Audit event {AuditId} could not be finalized; its persisted attempt remains pending", entry.Id); }
+            if (context.Response.StatusCode is >= 400 and < 500)
+                context.RequestServices.GetRequiredService<SecurityRejectionLog>().Record(context.Response.StatusCode);
+            if (ShouldAudit(context, mappedEndpoint))
+            {
+                try
+                {
+                    await using var db = await context.RequestServices.GetRequiredService<IDbContextFactory<IocDbContext>>().CreateDbContextAsync();
+                    db.AuditEvents.Add(new AuditEvent
+                    {
+                        ActorId = Guid.TryParse(context.User.FindFirstValue(ClaimTypes.NameIdentifier), out var id) ? id : null,
+                        ActorName = context.User.Identity?.Name, Method = context.Request.Method,
+                        Path = context.Request.Path.ToString()[..Math.Min(context.Request.Path.ToString().Length, 1000)],
+                        TraceId = Activity.Current?.TraceId.ToString() ?? context.TraceIdentifier,
+                        Timestamp = timestamp, StatusCode = completed ? context.Response.StatusCode : 500,
+                        ResourceLocation = context.Response.Headers.Location.ToString()
+                    });
+                    await db.SaveChangesAsync();
+                }
+                catch (Exception e) { context.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("Audit").LogCritical(e,
+                    "Cannot persist audit for {Method} {Path}, actor {ActorId}, status {StatusCode}",
+                    context.Request.Method, context.Request.Path, context.User.FindFirstValue(ClaimTypes.NameIdentifier), context.Response.StatusCode); }
+            }
         }
     });
+
+    private static bool ShouldAudit(HttpContext context, bool mappedEndpoint)
+    {
+        if (!mappedEndpoint || context.User.Identity?.IsAuthenticated != true ||
+            !context.Request.Path.StartsWithSegments("/api") || context.Items.ContainsKey(CsrfRejected) ||
+            context.Response.StatusCode is 401 or 403 or 429) return false;
+        var path = context.Request.Path.Value!.TrimEnd('/');
+        if (path.Equals("/api/auth/login", StringComparison.OrdinalIgnoreCase))
+            return context.Response.StatusCode is >= 200 and < 300;
+        if (path.EndsWith("/validate", StringComparison.OrdinalIgnoreCase) ||
+            path.EndsWith("/missions/preflight", StringComparison.OrdinalIgnoreCase)) return false;
+        return HttpMethods.IsPost(context.Request.Method) || HttpMethods.IsPut(context.Request.Method) ||
+            HttpMethods.IsPatch(context.Request.Method) || HttpMethods.IsDelete(context.Request.Method) ||
+            (HttpMethods.IsGet(context.Request.Method) && context.Request.Path.StartsWithSegments("/api/media") &&
+                path.EndsWith("/content", StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(context.Request.Query["download"], "true", StringComparison.OrdinalIgnoreCase));
+    }
 
     public static IApplicationBuilder UseIocCsrf(this IApplicationBuilder app) => app.Use(async (context, next) =>
     {
@@ -129,6 +153,7 @@ public static class IocAuthentication
             try { await context.RequestServices.GetRequiredService<IAntiforgery>().ValidateRequestAsync(context); }
             catch (AntiforgeryValidationException)
             {
+                context.Items[CsrfRejected] = true;
                 context.Response.StatusCode = 400;
                 await context.Response.WriteAsJsonAsync(new { detail = "Phiên xác thực yêu cầu đã thay đổi. Tải lại trang và thử lại.", code = "invalid_csrf" });
                 return;

@@ -17,6 +17,7 @@ public sealed class PostgisFactAttribute : FactAttribute
     }
 }
 
+[Collection("Identity database")]
 public sealed class DatabaseBuildingDataTests
 {
     private const string Map = """

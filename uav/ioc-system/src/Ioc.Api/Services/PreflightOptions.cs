@@ -7,6 +7,8 @@ public sealed class PreflightOptions
     public double RequiredBatteryReservePercent { get; init; } = 20;
     public int TakeoffAndLandingAllowanceSeconds { get; init; } = 30;
     public double TakeoffAltitudeMeters { get; init; } = 80;
+    public double ClimbSpeedMetersPerSecond { get; init; } = 8;
+    public double DescentSpeedMetersPerSecond { get; init; } = 5;
     public int AssessmentValiditySeconds { get; init; } = 30;
     public int MaximumTelemetryAgeSeconds { get; init; } = 10;
     public double MinimumTerrainClearanceMeters { get; init; } = 30;

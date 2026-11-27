@@ -51,7 +51,7 @@ public sealed class MediaArchiveTests
             using var admin = await Admin(app);
             await using var scope = app.Services.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<IocDbContext>();
-            var mission = await db.MissionDefinitions.FirstAsync(m => m.VehicleId == "Q20N-01");
+            var mission = await CreateMissionAsync(db);
             var execution = new MissionExecutionEntity { Id = Guid.NewGuid(), MissionDefinitionId = mission.Id, VehicleId = mission.VehicleId,
                 HomeDockId = mission.HomeDockId, Status = MissionExecutionStatus.Completed, CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow };
             db.MissionExecutions.Add(execution); await db.SaveChangesAsync();
@@ -81,7 +81,8 @@ public sealed class MediaArchiveTests
             Assert.False(rejected.IsSuccessStatusCode); // Even Admin has no upload path.
             var contentPath = $"/api/media/{asset.Id}/content";
             Assert.Equal(bytes, await admin.GetByteArrayAsync(contentPath));
-            using var range = new HttpRequestMessage(HttpMethod.Get, contentPath); range.Headers.Range = new RangeHeaderValue(0, 11);
+            Assert.False(await db.AuditEvents.AnyAsync(e => e.Path == contentPath)); // Playback and its range requests are routine reads.
+            using var range = new HttpRequestMessage(HttpMethod.Get, contentPath + "?download=true"); range.Headers.Range = new RangeHeaderValue(0, 11);
             var partial = await admin.SendAsync(range);
             Assert.Equal(HttpStatusCode.PartialContent, partial.StatusCode);
             Assert.Equal(bytes[..12], await partial.Content.ReadAsByteArrayAsync());
@@ -171,7 +172,7 @@ public sealed class MediaArchiveTests
             var worker = new MediaArchiveWorker(factory, storage, app.Services.GetRequiredService<MediaAssetService>(),
                 Options.Create(new MediaStorageOptions()), NullLogger<MediaArchiveWorker>.Instance);
             await using var db = await factory.CreateDbContextAsync();
-            var mission = await db.MissionDefinitions.FirstAsync(m => m.VehicleId == "Q20N-01");
+            var mission = await CreateMissionAsync(db);
             var start = new DateTimeOffset(2020, 1, 1, 1, 0, 0, TimeSpan.Zero).AddTicks(Random.Shared.Next(0, 1000000) * 10L);
             var execution = new MissionExecutionEntity { Id = Guid.NewGuid(), MissionDefinitionId = mission.Id, VehicleId = mission.VehicleId,
                 HomeDockId = mission.HomeDockId, Status = MissionExecutionStatus.Completed, CreatedAt = start, UpdatedAt = start.AddMinutes(5),
@@ -225,6 +226,18 @@ public sealed class MediaArchiveTests
             Assert.Equal(HttpStatusCode.BadRequest, (await admin.GetAsync($"/api/media/timeline?sourceType=FixedCamera&sourceId={source}&from=2026-11-20T00:00:00Z&to=2026-11-23T23:59:59Z")).StatusCode);
         }
         finally { RemoveScratch(root); }
+    }
+
+    private static async Task<MissionDefinitionEntity> CreateMissionAsync(IocDbContext db)
+    {
+        var mission = new MissionDefinitionEntity
+        {
+            Id = Guid.NewGuid(), Name = "Media test", VehicleId = "Q20N-01", HomeDockId = "Q20-DOCK-01",
+            Version = 1, Status = MissionDefinitionStatus.Draft, CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow
+        };
+        db.MissionDefinitions.Add(mission);
+        await db.SaveChangesAsync();
+        return mission;
     }
 
     private static async Task<HttpClient> Admin(TestApp app)

@@ -158,12 +158,18 @@ app.Use(async (context, next) =>
 });
 app.UseSerilogRequestLogging(options => options.GetLevel = (context, _, exception) =>
     exception is not null || context.Response.StatusCode >= 500 ? LogEventLevel.Error :
-    context.Response.StatusCode >= 400 ? LogEventLevel.Warning :
+    context.Response.StatusCode >= 400 ? LogEventLevel.Debug :
     HttpMethods.IsGet(context.Request.Method) || context.Request.Path.StartsWithSegments("/hubs") ? LogEventLevel.Debug : LogEventLevel.Information);
+// Audit observes the final response; it performs no database work before the security checks.
+app.UseIocAudit();
 app.UseExceptionHandler();
 app.UseCors();
 app.UseAuthentication();
-app.UseIocAudit();
+app.Use(async (context, next) =>
+{
+    using var userLog = LogContext.PushProperty("UserId", context.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value);
+    await next();
+});
 app.UseAuthorization();
 app.UseRateLimiter();
 app.UseIocCsrf();

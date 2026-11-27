@@ -3,7 +3,7 @@ import { readJson } from "../api";
 import { useAuth, type Account } from "../app/AuthContext";
 import { apiFetch } from "../lib/apiFetch";
 
-const empty = { userName: "", displayName: "", password: "", enabled: true, groups: ["Admin"] as string[] };
+const empty = { userName: "", displayName: "", password: "", enabled: true, groups: [] as string[] };
 
 export default function AccountsPage() {
   const { account } = useAuth();
@@ -14,6 +14,7 @@ export default function AccountsPage() {
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  const canEdit = (user: Account) => user.groups.every(group => groups.includes(group) || group === "Admin" && account?.groups.includes("Admin"));
   const load = async () => {
     const [users, roles] = await Promise.all([
       apiFetch("/api/admin/accounts").then(readJson<Account[]>),
@@ -42,7 +43,7 @@ export default function AccountsPage() {
         <table><thead><tr><th>Tài khoản</th><th>Nhóm quyền</th><th>Trạng thái</th><th /></tr></thead><tbody>
           {accounts.map(user => <tr key={user.id}><td>{user.displayName}<small>{user.userName}{user.id === account?.id ? " · Bạn" : ""}</small></td>
             <td>{user.groups.join(", ") || "Chưa có nhóm"}</td><td>{user.enabled ? "Hoạt động" : "Đã khóa"}</td>
-            <td><button disabled={pending} onClick={() => { setEditing(user.id); setDraft({ ...user, password: "" }); setError(null); setMessage(null); }}>Chỉnh sửa</button></td></tr>)}
+            <td><button disabled={pending || !canEdit(user)} title={canEdit(user) ? undefined : "Tài khoản ngoài phạm vi phân quyền của bạn"} onClick={() => { setEditing(user.id); setDraft({ ...user, password: "" }); setError(null); setMessage(null); }}>Chỉnh sửa</button></td></tr>)}
         </tbody></table>
       </div>
       <form className="panel account-panel auth-card" onSubmit={e => { e.preventDefault(); void submit(); }}>
@@ -51,6 +52,7 @@ export default function AccountsPage() {
         <label>Tên hiển thị<input maxLength={120} required value={draft.displayName} onChange={e => setDraft(d => ({ ...d, displayName: e.target.value }))} /></label>
         {!editing && <label>Mật khẩu ban đầu<input type="password" autoComplete="new-password" required minLength={12} maxLength={128} value={draft.password} onChange={e => setDraft(d => ({ ...d, password: e.target.value }))} /></label>}
         <fieldset><legend>Nhóm quyền</legend>{groups.map(group => <label className="account-checkbox" key={group}><input type="checkbox" checked={draft.groups.includes(group)} onChange={e => setDraft(d => ({ ...d, groups: e.target.checked ? [...d.groups, group] : d.groups.filter(g => g !== group) }))} />{group}</label>)}</fieldset>
+        <p className="control-note">Chỉ hiển thị nhóm trong phạm vi quyền được phép cấp. Nhóm Admin do hệ thống khởi tạo và quản lý.</p>
         {editing && <label className="account-checkbox"><input type="checkbox" checked={draft.enabled} onChange={e => setDraft(d => ({ ...d, enabled: e.target.checked }))} />Tài khoản hoạt động</label>}
         <button className="save-mission" disabled={pending}>{pending ? "Đang lưu…" : editing ? "Lưu tài khoản" : "Tạo tài khoản"}</button>
         {editing && <button type="button" onClick={() => { setEditing(null); setDraft(empty); }}>Hủy chỉnh sửa</button>}

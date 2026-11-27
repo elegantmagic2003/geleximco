@@ -110,6 +110,17 @@ public sealed class MissionPreflightService(
                 dockTelemetry.Raining ? "Dock reports rain." : "Dock weather is unsafe.");
         }
 
+        if (dock is not null && telemetry is not null && dockTelemetry is not null)
+        {
+            var atDock = !telemetry.InAir && telemetry.HomeDockId == dock.Id &&
+                dockTelemetry.OccupiedVehicleId == mission.VehicleId &&
+                dockTelemetry.VehiclePositionState == DockVehiclePositionState.Aligned &&
+                HaversineMeters(new(telemetry.Latitude, telemetry.Longitude), new(dock.Latitude, dock.Longitude)) <= 5;
+            AddCheck(checks, "TAKEOFF_POSITION", "Takeoff position", atDock,
+                "Vehicle is aligned at Home Dock.",
+                "Mission start requires the vehicle to be on the ground and aligned at Home Dock.");
+        }
+
         var estimatedFlightTime = dock is null
             ? mission.EstimatedDurationSeconds + _options.TakeoffAndLandingAllowanceSeconds
             : EstimateFlightTimeSeconds(mission, dock);
@@ -286,17 +297,30 @@ public sealed class MissionPreflightService(
     {
         var seconds = (double)_options.TakeoffAndLandingAllowanceSeconds;
         var current = new GeoCoordinate(dock.Latitude, dock.Longitude);
+        var altitude = Math.Max(_options.TakeoffAltitudeMeters,
+            dock.EllipsoidHeightMeters + _options.MinimumTerrainClearanceMeters);
+        var climbSpeed = Math.Max(_options.ClimbSpeedMetersPerSecond, 0.1);
+        var descentSpeed = Math.Max(_options.DescentSpeedMetersPerSecond, 0.1);
+        seconds += Math.Abs(altitude - dock.EllipsoidHeightMeters) / climbSpeed;
         foreach (var waypoint in mission.Waypoints.OrderBy(item => item.Sequence))
         {
             var target = new GeoCoordinate(waypoint.Latitude, waypoint.Longitude);
-            seconds += HaversineMeters(current, target) / Math.Max(waypoint.SpeedMetersPerSecond, 1);
+            var horizontalSeconds = HaversineMeters(current, target) / Math.Max(waypoint.SpeedMetersPerSecond, 1);
+            var verticalSeconds = Math.Abs(waypoint.AltitudeMeters - altitude) /
+                (waypoint.AltitudeMeters >= altitude ? climbSpeed : descentSpeed);
+            seconds += Math.Max(horizontalSeconds, verticalSeconds);
             seconds += waypoint.HoldSeconds;
             current = target;
+            altitude = waypoint.AltitudeMeters;
         }
 
         var home = new GeoCoordinate(dock.Latitude, dock.Longitude);
+        var returnAltitude = Math.Max(altitude, Math.Max(_options.ReturnToHomeAltitudeMeters,
+            dock.EllipsoidHeightMeters + _options.MinimumTerrainClearanceMeters));
+        seconds += (returnAltitude - altitude) / climbSpeed;
         seconds += HaversineMeters(current, home) /
             Math.Max(_options.ReturnToHomeSpeedMetersPerSecond, 1);
+        seconds += Math.Abs(returnAltitude - dock.EllipsoidHeightMeters) / descentSpeed;
         return (int)Math.Ceiling(seconds);
     }
 
