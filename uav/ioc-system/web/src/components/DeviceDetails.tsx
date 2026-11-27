@@ -1,4 +1,5 @@
 import { Link } from "react-router-dom";
+import { useAuth } from "../app/AuthContext";
 import { DefinitionList, MetricCard, StatusDot } from "./DeviceUi";
 import { formatNumber, formatTime } from "../lib/telemetry";
 import type {
@@ -25,6 +26,7 @@ export function VehicleDetail({
   commands: VehicleCommand[];
   activeMission: MissionDefinition | null;
 }) {
+  const { can } = useAuth();
   return (
     <>
       <section className="device-header panel">
@@ -37,6 +39,7 @@ export function VehicleDetail({
           </div>
         </div>
         <div className="device-badges">
+          {can("media.read") && <Link className="secondary-action" state={{ returnTo: "/devices" }} to={`/media?sourceType=Uav&sourceId=${encodeURIComponent(vehicle.id)}`}>Video giám sát đã lưu</Link>}
           <span className={`health-badge ${vehicle.health.toLowerCase()}`}>{vehicle.health}</span>
           <span className={`online-badge ${vehicle.online ? "online" : "offline"}`}>
             {vehicle.online ? "ONLINE" : "OFFLINE"}

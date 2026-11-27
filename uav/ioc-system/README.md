@@ -59,6 +59,130 @@ Màn `Tài khoản` quản lý tài khoản và gán nhiều nhóm, màn `Nhóm 
 
 Các nghiệp vụ quản trị nằm trong khu vực `/admin` với menu riêng: `/admin/accounts` (tài khoản), `/admin/groups` (nhóm quyền), `/admin/audit` (nhật ký). Khu vực này không khởi tạo dữ liệu vận hành hoặc kết nối telemetry. Mỗi mục vẫn kiểm tra permission tương ứng; `/admin` mở mục đầu tiên được cấp quyền. Trang cá nhân và đổi mật khẩu dùng `/profile` cho mọi người dùng. Các đường dẫn cũ `/accounts`, `/groups` chuyển tiếp sang địa chỉ quản trị tương ứng.
 
+## Kho media
+
+Mở kho từ thiết bị hoặc chuyến bay để truy xuất video giám sát đã lưu.
+Trang `/media` đứng riêng, không có thanh điều hướng điều hành và không tải telemetry.
+Chọn camera/UAV, ngày và khoảng giờ; chọn bản ghi hoặc mốc trên timeline để xem lại.
+Hỗ trợ phát/tua bằng HTTP Range, tiếp tục qua các segment liền kề cùng camera,
+tải bản ghi, gắn/gỡ liên kết chuyến bay, bảo toàn và xóa thủ công.
+Kho chỉ nhận video từ bộ ghi camera; không có giao diện hoặc API tải file tùy ý lên.
+Khả năng phát video phụ thuộc codec của trình duyệt; IOC giữ file gốc, chưa chuyển mã.
+
+Máy demo dùng `infrastructure/media/recordings` trong dự án chứa video MediaMTX ghi.
+PostgreSQL chỉ lưu metadata trong `media_assets`, SHA-256,
+khoảng thời gian và liên kết. Container được tạo lại vẫn dùng thư mục này.
+
+Toàn bộ dữ liệu media trên máy demo nằm trong thư mục có sẵn **`infrastructure/media`**:
+
+```text
+infrastructure/media/
+  recordings\camera\<CameraId>\   Video camera để xem lại trong IOC
+  recordings\uav\<VehicleId>\     Video UAV để xem lại trong IOC
+  demo\manifest.json             Danh mục nguồn của tất cả video mẫu
+  demo\originals\                File tải gốc, gói dữ liệu nguồn
+  demo\annotations\<CameraId>\    Nhãn phân tích của video mẫu
+  demo\previews\                 Ảnh kiểm tra góc quay
+  demo\research\                 Tài liệu khảo sát nguồn
+  demo\history\                  Thông tin các lần nhập trước
+```
+
+`demo/manifest.json` là danh mục hiện hành duy nhất; các đường dẫn trong đó tính
+từ `infrastructure/media`. Khi thêm mẫu, bổ sung danh mục này và đặt file trong
+cấu trúc trên, không lưu rải rác trong `.ioc-setup` hoặc ngoài dự án.
+`recordings` do worker quản lý thời hạn lưu; file tải gốc và nhãn trong `demo`
+không thuộc luồng tự xóa video. Thư mục `.ioc-setup` chỉ giữ công cụ và kết quả
+kiểm thử. Đường dẫn video đang dùng trong DB không đổi khi sắp xếp dữ liệu mẫu.
+
+```powershell
+New-Item -ItemType Directory -Force infrastructure/media/recordings | Out-Null
+docker compose up -d --build media-gateway
+```
+
+MediaMTX nhận publisher tại `rtsp://localhost:8554/uav/<VehicleId>` hoặc
+`rtsp://localhost:8554/camera/<CameraId>`. ID dùng chữ ASCII, số, `_`, `-` (tối đa
+100 ký tự). Không tự tạo luồng giả hoặc tự kéo camera khi chưa rõ nguồn tích hợp.
+Ghi fMP4, part 1 giây, segment khoảng 5 phút (phụ thuộc keyframe), kể cả khi IOC
+tạm dừng. Image MediaMTX được bổ sung BusyBox để hook chạy được trên container tối giản.
+
+Hook hoàn tất ghi marker `.complete` cạnh MP4 bằng atomic rename. Worker IOC quét
+mỗi phút và khi khởi động, kiểm tra file, tính checksum và lập chỉ mục idempotent.
+File đang ghi chưa có marker nên chưa xuất hiện trong kho. Marker được giữ để đối
+soát sau khởi động lại; bản ghi đã xóa giữ tombstone để tránh nhập lại.
+Tự gắn chuyến bay khi segment UAV nằm hoàn toàn trong khoảng thực thi; segment
+vắt qua ranh giới chuyến bay cần người vận hành đối chiếu và gắn thủ công.
+
+Chính sách demo: video tự ghi giữ **7 ngày tính từ lúc segment kết thúc**. IOC dọn
+file quá hạn, bỏ qua `IsProtected`; MediaMTX dùng `recordDeleteAfter: 0s` để không
+vượt qua cờ bảo toàn. Phải bỏ bảo toàn trước khi xóa
+thủ công. Không tự xóa theo dung lượng đĩa. `/admin/media-storage` hiển thị dung lượng
+đĩa còn trống, file đã lập chỉ mục và bản ghi chưa sẵn sàng.
+
+Quyền: `media.read` xem lại/tải bản ghi; `media.write` gắn/gỡ liên kết chuyến bay;
+`media.manage` bảo toàn/xóa. API vẫn yêu cầu quyền đọc cùng quyền sửa tương ứng.
+Admin nhận đầy đủ quyền mới. Các nhóm đã tồn tại cần quản trị viên cấp quyền qua
+`/admin/groups`; không ghi đè tùy chỉnh phân quyền cũ. Đọc và thay đổi media đều
+ghi `audit_events`; đường dẫn lưu trữ vật lý chỉ hiển thị cho `system.manage`.
+Nội dung file được trả qua API IOC có xác thực, không mở cổng Playback ra ngoài.
+
+Đổi vị trí lưu phải cấu hình đồng thời `MediaStorage:RootPath` của API và
+`IOC_MEDIA_ROOT` của Docker Compose tới cùng thư mục. Trên Linux có thể dùng
+`/mnt/ioc-video`. `MediaStorage:RecordingRetentionDays = 0` tắt hết hạn video;
+`WorkerEnabled = false` tắt worker (chỉ dùng khi kiểm thử/bảo trì).
+Sao lưu cả thư mục file và database. Liên kết tới chuyến bay/cảnh báo dùng `SET NULL`
+nếu bản ghi nghiệp vụ bị xóa; file media vẫn giữ nguyên.
+
+Mặc định API dùng `../../infrastructure/media` tính từ content root `src/Ioc.Api`;
+Docker dùng `./infrastructure/media` tính từ thư mục chứa `compose.yaml`, nên cả
+hai truy cập cùng kho trong dự án. Video, dữ liệu mẫu được loại khỏi Git và Docker
+build context bằng `.gitignore` và `infrastructure/media/.dockerignore`.
+
+Video nguồn ghi liên tục khi camera phát luồng, có thể kéo dài nhiều giờ hoặc cả ngày.
+Timeline của một camera trả đầy đủ các segment trong ngày, độc lập với phân trang
+danh sách; player tiếp tục qua các segment liền kề. Segment gốc không có thao tác
+gắn nhãn cảnh báo. Ảnh/clip sự cố là phần trích xuất riêng có nhãn và tham chiếu
+video nguồn; pipeline trích xuất và phân tích này chưa được triển khai.
+Tham khảo [ghi hình MediaMTX](https://mediamtx.org/docs/features/record) và
+[cấu hình hook](https://mediamtx.org/docs/references/configuration-file).
+
+### Giám sát tổng
+
+Mở trực tiếp `http://localhost:5173/surveillance` bằng tài khoản có quyền
+`camera.read`. Đây là màn độc lập, chưa đưa vào thanh điều hướng và chưa liên kết
+với vận hành UAV, gimbal, kho video hoặc xử lý sự cố.
+
+Lưới mặc định 2 × 2, có thể tăng lên 3 × 3 hoặc 4 × 4, chọn nguồn, phóng lớn
+từng ô và mở toàn màn hình. Bố cục được lưu trong trình duyệt theo tài khoản.
+Nguồn được phát hiện từ MediaMTX qua `/api/surveillance/sources`, nhận cả
+`camera/<CameraId>` và `uav/<VehicleId>` mà không cần truy vấn mission hoặc
+danh mục thiết bị. Nguồn ngừng phát vẫn hiện trạng thái chờ trong phiên đang mở.
+Luồng WebRTC/WHEP chỉ kết nối cho các ô đã chọn; nhãn LIVE dựa trên video thực
+sự đang phát. Phiên xem được đóng khi bỏ nguồn hoặc rời màn hình.
+Khi chưa có publisher, màn hình hiển thị trạng thái chưa có nguồn; video mẫu
+trong kho không tự trở thành luồng trực tiếp. Cổng MediaMTX hiện chỉ mở trên
+localhost theo cấu hình demo trong `compose.yaml`.
+
+Để phát thử bốn nguồn RTSP từ video Việt Nam đã tải trong `infrastructure/media/demo/originals`:
+
+```powershell
+docker compose --profile demo up -d demo-cameras
+```
+
+Mở `/surveillance`, các nguồn sẽ tự xuất hiện để chọn lên lưới:
+
+| Nguồn demo | Nội dung |
+| --- | --- |
+| `DEMO-LIVE-01` | Cao tốc Trung Lương |
+| `DEMO-LIVE-02` | Đường nhiều làn Hà Nội, trời mưa |
+| `DEMO-LIVE-03` | Ngã tư Quang Trung – Lê Trọng Tấn |
+| `DEMO-LIVE-04` | Giao thông tại cầu vượt Hoàng Văn Thụ |
+
+Các file được phát lặp ở nhịp nguồn, chuyển sang H.264, tối đa 720p/15 fps để
+trình duyệt xem WebRTC. Đây là luồng mô phỏng, không phải hình ảnh hiện trường
+trực tiếp; mã nguồn luôn có tiền tố `DEMO-LIVE-`. Bốn đường dẫn này không ghi
+lại các vòng lặp vào kho. Dừng phát bằng `docker compose stop demo-cameras`.
+Các nguồn camera/UAV khác vẫn dùng chính sách ghi hình hiện có.
+
 ## Phạm vi hiện tại
 
 - Hiển thị danh sách nhiều UAV và Dock từ API, không hardcode thiết bị trên frontend.
@@ -73,7 +197,7 @@ Các nghiệp vụ quản trị nằm trong khu vực `/admin` với menu riêng
 - Lưu và chỉnh sửa mission draft có version, validation và ước lượng quãng đường/thời gian.
 - Chạy preflight trước khi tạo execution: IOC kiểm tra thiết bị, Dock, pin dự kiến và clearance địa hình; UA simulator trả `Accepted`. Chỉ khi cả hai phía chấp nhận mới gửi mission.
 
-Media gateway hiện mới cung cấp nền RTSP/WebRTC và trạng thái stream theo UAV. Phần video wall, AI tracking phương tiện và traffic analytics vẫn là các dịch vụ riêng chưa được triển khai.
+Media gateway cung cấp RTSP/WebRTC, ghi hình và kho media có xác thực. Phần video wall, AI tracking phương tiện và traffic analytics vẫn là các dịch vụ riêng chưa được triển khai.
 
 ## Giả định vận hành hiện tại
 

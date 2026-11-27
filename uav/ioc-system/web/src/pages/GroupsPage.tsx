@@ -4,6 +4,7 @@ import { apiFetch } from "../lib/apiFetch";
 
 interface Group { name: string; permissions: string[] }
 const labels: Record<string, string> = {
+  "media.read": "Xem lại và tải video giám sát", "media.write": "Liên kết video với chuyến bay", "media.manage": "Bảo toàn và xóa bản ghi camera",
   "devices.read": "Xem thiết bị và telemetry", "camera.read": "Xem camera", "commands.read": "Xem lịch sử lệnh",
   "missions.read": "Xem tuyến", "missions.write": "Tạo và sửa tuyến nháp", "missions.delete": "Xóa tuyến nháp",
   "missions.assign": "Gắn/gỡ tuyến", "missions.preflight": "Chạy preflight", "missions.start": "Bắt đầu nhiệm vụ",

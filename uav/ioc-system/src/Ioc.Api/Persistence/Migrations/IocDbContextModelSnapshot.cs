@@ -128,6 +128,97 @@ namespace Ioc.Api.Persistence.Migrations
                     b.ToTable("dock_telemetry_snapshots", (string)null);
                 });
 
+            modelBuilder.Entity("Ioc.Api.Persistence.MediaAssetEntity", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Checksum")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<uint>("ConcurrencyToken")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
+                    b.Property<string>("ContentType")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("EndedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("FileName")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<long>("FileSizeBytes")
+                        .HasColumnType("bigint");
+
+                    b.Property<bool>("IsProtected")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<Guid?>("MissionExecutionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("RetentionUntil")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("SourceId")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<string>("SourceType")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<DateTimeOffset>("StartedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("StoragePath")
+                        .IsRequired()
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)");
+
+                    b.Property<Guid?>("TrafficAlertId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("MissionExecutionId");
+
+                    b.HasIndex("RetentionUntil");
+
+                    b.HasIndex("StoragePath")
+                        .IsUnique();
+
+                    b.HasIndex("TrafficAlertId");
+
+                    b.HasIndex("SourceType", "SourceId", "StartedAt");
+
+                    b.ToTable("media_assets", (string)null);
+                });
+
             modelBuilder.Entity("Ioc.Api.Persistence.MissionDefinitionEntity", b =>
                 {
                     b.Property<Guid>("Id")
@@ -861,6 +952,19 @@ namespace Ioc.Api.Persistence.Migrations
                         .HasForeignKey("Ioc.Api.Persistence.DockTelemetrySnapshotEntity", "DockId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("Ioc.Api.Persistence.MediaAssetEntity", b =>
+                {
+                    b.HasOne("Ioc.Api.Persistence.MissionExecutionEntity", null)
+                        .WithMany()
+                        .HasForeignKey("MissionExecutionId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("Ioc.Api.Persistence.TrafficAlertEntity", null)
+                        .WithMany()
+                        .HasForeignKey("TrafficAlertId")
+                        .OnDelete(DeleteBehavior.SetNull);
                 });
 
             modelBuilder.Entity("Ioc.Api.Persistence.MissionExecutionWaypointEntity", b =>

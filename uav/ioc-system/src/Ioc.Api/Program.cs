@@ -12,6 +12,7 @@ using Serilog;
 using Serilog.Context;
 using Serilog.Events;
 using Ioc.Api.Security;
+using Ioc.Api.Domain;
 
 var synchronizeDockTerrain = args.Contains("--sync-dock-terrain", StringComparer.Ordinal);
 var normalizeAltitudes = args.Contains("--normalize-altitudes", StringComparer.Ordinal);
@@ -40,6 +41,18 @@ builder.Services.AddCors(options =>
 });
 builder.Services.AddMemoryCache();
 builder.Services.AddIocAuthentication(builder.Environment.IsDevelopment());
+builder.Services.AddOptions<MediaStorageOptions>().Bind(builder.Configuration.GetSection(MediaStorageOptions.SectionName))
+    .PostConfigure(o =>
+    {
+        if (!string.IsNullOrWhiteSpace(o.RootPath))
+            o.RootPath = Path.GetFullPath(o.RootPath, builder.Environment.ContentRootPath);
+    })
+    .Validate(o => !string.IsNullOrWhiteSpace(o.RootPath) && Path.IsPathFullyQualified(o.RootPath), "Media storage requires an absolute path.")
+    .Validate(o => o.RecordingRetentionDays is >= 0 and <= 3650,
+        "Invalid media storage limits.").ValidateOnStart();
+builder.Services.AddSingleton<LocalMediaStorage>();
+builder.Services.AddSingleton<MediaAssetService>();
+builder.Services.AddHostedService<MediaArchiveWorker>();
 
 var databaseConnectionString = builder.Configuration.GetConnectionString("IocDatabase")
     ?? throw new InvalidOperationException("Connection string 'IocDatabase' is required.");
@@ -82,6 +95,7 @@ builder.Services.Configure<OsmBuildingsOptions>(
 builder.Services.Configure<MediaGatewayOptions>(
     builder.Configuration.GetSection(MediaGatewayOptions.SectionName));
 builder.Services.AddHttpClient<IMediaStreamService, MediaMtxStreamService>();
+builder.Services.AddHttpClient<SurveillanceService>(client => client.Timeout = TimeSpan.FromSeconds(3));
 builder.Services.AddTransient<IEmergencyLandingPlanner, EmergencyLandingPlanner>();
 builder.Services.AddHttpClient<ITerrainElevationProvider, CesiumTerrainElevationProvider>()
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
@@ -155,6 +169,8 @@ app.UseRateLimiter();
 app.UseIocCsrf();
 
 app.MapAccountEndpoints();
+app.MapMediaEndpoints();
+app.MapSurveillanceEndpoints();
 app.MapSystemEndpoints();
 app.MapDeviceEndpoints();
 app.MapTrafficAlertEndpoints();

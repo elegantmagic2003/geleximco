@@ -41,8 +41,25 @@ pathDefaults:
   # to an rtsp:// source per path if the final integration uses pull mode.
   source: publisher
   overridePublisher: false
-  record: false
+  record: true
+  recordPath: /recordings/%path/%Y-%m-%d_%H-%M-%S-%f_%z
+  recordFormat: fmp4
+  recordPartDuration: 1s
+  recordSegmentDuration: 5m
+  # IOC owns retention so protected recordings are never removed by MediaMTX.
+  recordDeleteAfter: 0s
+  runOnRecordSegmentComplete: sh /segment-complete.sh
 
 paths:
-  all_others:
+  # Demo feeds loop existing samples for viewing only; do not record duplicate loops.
+  camera/DEMO-LIVE-01:
+    record: false
+  camera/DEMO-LIVE-02:
+    record: false
+  camera/DEMO-LIVE-03:
+    record: false
+  camera/DEMO-LIVE-04:
+    record: false
+  # Only known source namespaces can create files in the archive.
+  "~^(uav|camera)/[A-Za-z0-9_-]{1,100}$":
 

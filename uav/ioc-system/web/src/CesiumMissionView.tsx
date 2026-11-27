@@ -37,7 +37,7 @@ interface CesiumMissionViewProps {
   waypoints: MissionWaypointInput[];
   homeDock?: DockSummary;
   selectedVehicleId: string;
-  visibleLayers: { vehicles: boolean; docks: boolean; alerts: boolean; buildings: boolean };
+  visibleLayers: { vehicles: boolean; docks: boolean; alerts: boolean };
   buildingData: StoredBuildingCollection | null;
 }
 
@@ -329,7 +329,7 @@ export default function CesiumMissionView({
 
   useEffect(() => {
     const viewer = viewerRef.current;
-    if (!viewer || !buildingData || !visibleLayers.buildings) return;
+    if (!viewer || !buildingData) return;
     let disposed = false;
     let layer: GeoJsonDataSource | undefined;
     void GeoJsonDataSource.load(buildingData).then(async (data) => {
@@ -348,7 +348,7 @@ export default function CesiumMissionView({
       if (disposed && !viewer.isDestroyed()) viewer.dataSources.remove(data, true);
     }).catch((error) => { if (!disposed) console.error("Stored building layer could not be loaded", error); });
     return () => { disposed = true; if (layer && !viewer.isDestroyed()) viewer.dataSources.remove(layer, true); };
-  }, [buildingData, visibleLayers.buildings]);
+  }, [buildingData]);
 
   useEffect(() => {
     const viewer = viewerRef.current;

@@ -15,6 +15,7 @@ using Microsoft.AspNetCore.Routing;
 
 namespace Ioc.Api.Tests;
 
+[Collection("Identity database")]
 public sealed class AuthenticationTests
 {
     private const string Password = "Test-Only_Admin!42";

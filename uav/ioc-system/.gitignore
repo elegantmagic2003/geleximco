@@ -8,3 +8,5 @@ web/dist/
 *.user
 *.suo
 **/logs/
+infrastructure/media/recordings/
+infrastructure/media/demo/

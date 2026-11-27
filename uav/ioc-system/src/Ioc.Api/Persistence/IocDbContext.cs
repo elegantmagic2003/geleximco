@@ -9,6 +9,7 @@ namespace Ioc.Api.Persistence;
 public sealed class IocDbContext(DbContextOptions<IocDbContext> options) : IdentityDbContext<IocAccount, IdentityRole<Guid>, Guid>(options)
 {
     public DbSet<AuditEvent> AuditEvents => Set<AuditEvent>();
+    public DbSet<MediaAssetEntity> MediaAssets => Set<MediaAssetEntity>();
     public DbSet<BuildingDatasetTile> BuildingDatasetTiles => Set<BuildingDatasetTile>();
     public DbSet<StoredBuilding> StoredBuildings => Set<StoredBuilding>();
     public DbSet<VehicleEntity> Vehicles => Set<VehicleEntity>();
@@ -25,6 +26,25 @@ public sealed class IocDbContext(DbContextOptions<IocDbContext> options) : Ident
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
+        modelBuilder.Entity<MediaAssetEntity>(entity =>
+        {
+            entity.ToTable("media_assets");
+            entity.HasKey(m => m.Id);
+            entity.Property(m => m.FileName).HasMaxLength(200);
+            entity.Property(m => m.StoragePath).HasMaxLength(300);
+            entity.HasIndex(m => m.StoragePath).IsUnique();
+            entity.Property(m => m.ContentType).HasMaxLength(64);
+            entity.Property(m => m.Checksum).HasMaxLength(64);
+            entity.Property(m => m.SourceId).HasMaxLength(120);
+            entity.Property(m => m.Kind).HasConversion<string>().HasMaxLength(16);
+            entity.Property(m => m.SourceType).HasConversion<string>().HasMaxLength(16);
+            entity.Property(m => m.Status).HasConversion<string>().HasMaxLength(16);
+            entity.Property(m => m.ConcurrencyToken).IsRowVersion();
+            entity.HasIndex(m => new { m.SourceType, m.SourceId, m.StartedAt });
+            entity.HasIndex(m => m.RetentionUntil);
+            entity.HasOne<MissionExecutionEntity>().WithMany().HasForeignKey(m => m.MissionExecutionId).OnDelete(DeleteBehavior.SetNull);
+            entity.HasOne<TrafficAlertEntity>().WithMany().HasForeignKey(m => m.TrafficAlertId).OnDelete(DeleteBehavior.SetNull);
+        });
         modelBuilder.Entity<IocAccount>().ToTable("accounts").Property(a => a.DisplayName).HasMaxLength(120);
         modelBuilder.Entity<IdentityRole<Guid>>().ToTable("permission_groups");
         modelBuilder.Entity<IdentityUserRole<Guid>>().ToTable("account_groups");

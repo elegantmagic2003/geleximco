@@ -113,7 +113,7 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
   const [manualAlertDraft, setManualAlertDraft] = useState<ManualAlertDraft | null>(null);
   const [alertCreateMode, setAlertCreateMode] = useState(false);
   const [creatingAlert, setCreatingAlert] = useState(false);
-  const [visibleLayers, setVisibleLayers] = useState({ vehicles: true, docks: true, alerts: true, buildings: true });
+  const [visibleLayers, setVisibleLayers] = useState({ vehicles: true, docks: true, alerts: true });
   const [buildingData, setBuildingData] = useState<StoredBuildingCollection | null>(null);
   const [buildingError, setBuildingError] = useState<string | null>(null);
   const [validation, setValidation] = useState<MissionValidationResult | null>(null);
@@ -687,8 +687,7 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
       map.addLayer({ id: "stored-buildings", type: "fill", source: "stored-buildings",
         paint: { "fill-color": "#42d9cb", "fill-opacity": 0.22, "fill-outline-color": "#86aaa6" } }, "mission-route-glow");
     }
-    map.setLayoutProperty("stored-buildings", "visibility", visibleLayers.buildings ? "visible" : "none");
-  }, [buildingData, mapLoaded, visibleLayers.buildings]);
+  }, [buildingData, mapLoaded]);
 
   const setAsActiveRoute = async () => {
     if (!selectedMission || busy || liveMode) return;
@@ -811,7 +810,6 @@ export default function MissionPlanner({ vehicles, docks, vehicleTelemetry }: {
               <button className={visibleLayers.vehicles ? "active" : ""} onClick={() => toggleLayer("vehicles")}>UAV</button>
               <button className={visibleLayers.docks ? "active" : ""} onClick={() => toggleLayer("docks")}>Dock</button>
               <button className={visibleLayers.alerts ? "active" : ""} onClick={() => toggleLayer("alerts")}>Cảnh báo</button>
-              <button className={visibleLayers.buildings ? "active" : ""} onClick={() => toggleLayer("buildings")}>Công trình DB</button>
             </div>
             <div className="map-view-toggle" aria-label="Chế độ hiển thị bản đồ">
               <button className={mapViewMode === "2d" ? "active" : ""} onClick={() => setMapViewMode("2d")}>2D</button>

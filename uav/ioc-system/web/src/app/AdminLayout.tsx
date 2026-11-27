@@ -6,7 +6,7 @@ import { adminNavigation, operationNavigation } from "./navigation";
 
 export default function AdminLayout() {
   const { can } = useAuth();
-  const operationsHome = operationNavigation.find(item => can(item.permission))?.to;
+  const operationsHome = operationNavigation.find(item => can(item.permission))?.to ?? (can("media.read") ? "/media" : undefined);
   return <main className="app-shell admin-shell">
     <header className="topbar">
       <div className="brand"><div className="brand-mark">GX</div><div><p>GELEXIMCO · IOC</p><h1>Quản trị hệ thống</h1></div></div>

@@ -146,6 +146,7 @@ export default function MissionExecutionManager({ vehicles }: { vehicles: Vehicl
               <div className="execution-progress">
                 <div style={{ width: `${selected.progressPercent}%` }} />
               </div>
+              {can("media.read") && <Link className="secondary-action" state={{ returnTo: "/executions" }} to={`/media?sourceType=Uav&sourceId=${encodeURIComponent(selected.vehicleId)}&executionId=${selected.id}`}>Video chuyến bay</Link>}
               <dl className="definition-list">
                 <div><dt>Execution ID</dt><dd>{shortId(selected.id)}</dd></div>
                 <div><dt>Mission definition</dt><dd>{shortId(selected.missionDefinitionId)} · v{selected.missionDefinitionVersion}</dd></div>

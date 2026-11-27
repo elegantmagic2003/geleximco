@@ -30,18 +30,21 @@ public static class Permissions
     public const string GroupsManage = "groups.manage";
     public const string AuditRead = "audit.read";
     public const string SystemManage = "system.manage";
+    public const string MediaRead = "media.read";
+    public const string MediaWrite = "media.write";
+    public const string MediaManage = "media.manage";
 
     public static readonly string[] All = [DevicesRead, CameraRead, CommandsRead, MissionsRead, MissionsWrite, MissionsDelete,
         MissionsAssign, MissionsPreflight, MissionsStart, ExecutionsRead, ExecutionsAmend, Hold, Resume, Rth, Land, ManualFlight,
-        AlertsRead, AlertsWrite, AlertsResolve, MapRead, AccountsManage, GroupsManage, AuditRead, SystemManage];
-    private static readonly string[] Read = [DevicesRead, CameraRead, CommandsRead, MissionsRead, ExecutionsRead, AlertsRead, MapRead];
+        AlertsRead, AlertsWrite, AlertsResolve, MapRead, AccountsManage, GroupsManage, AuditRead, SystemManage, MediaRead, MediaWrite, MediaManage];
+    private static readonly string[] Read = [DevicesRead, CameraRead, CommandsRead, MissionsRead, ExecutionsRead, AlertsRead, MapRead, MediaRead];
     public static readonly IReadOnlyDictionary<string, string[]> Defaults = new Dictionary<string, string[]>
     {
         ["Admin"] = All,
         ["Viewer"] = Read,
-        ["IncidentOperator"] = [.. Read, AlertsWrite, AlertsResolve],
+        ["IncidentOperator"] = [.. Read, AlertsWrite, AlertsResolve, MediaWrite],
         ["Planner"] = [.. Read, MissionsWrite, MissionsDelete, MissionsAssign, MissionsPreflight],
-        ["FlightOperator"] = [.. Read, MissionsPreflight, MissionsStart, ExecutionsAmend, Hold, Resume, Rth, Land]
+        ["FlightOperator"] = [.. Read, MissionsPreflight, MissionsStart, ExecutionsAmend, Hold, Resume, Rth, Land, MediaWrite]
     };
     public static bool Has(this ClaimsPrincipal user, string permission) => user.HasClaim(Claim, permission);
     public static string[] GetPermissions(this ClaimsPrincipal user) => user.FindAll(Claim).Select(c => c.Value).Distinct().Order().ToArray();

@@ -97,7 +97,8 @@ public static class IocAuthentication
     public static IApplicationBuilder UseIocAudit(this IApplicationBuilder app) => app.Use(async (context, next) =>
     {
         using var userLog = LogContext.PushProperty("UserId", context.User.FindFirstValue(ClaimTypes.NameIdentifier));
-        if (!context.Request.Path.StartsWithSegments("/api") || HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method) || HttpMethods.IsOptions(context.Request.Method))
+        var mediaRead = context.Request.Path.StartsWithSegments("/api/media") && (HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method));
+        if (!context.Request.Path.StartsWithSegments("/api") || (!mediaRead && (HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method))) || HttpMethods.IsOptions(context.Request.Method))
         { await next(); return; }
         await using var db = await context.RequestServices.GetRequiredService<IDbContextFactory<IocDbContext>>().CreateDbContextAsync();
         var entry = new AuditEvent

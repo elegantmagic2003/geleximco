@@ -35,11 +35,14 @@ services:
       retries: 5
 
   media-gateway:
-    image: bluenviron/mediamtx:1.21.3
+    image: ioc-mediamtx:1.21.3
+    build:
+      context: infrastructure/media
     container_name: ioc-media-gateway
     restart: unless-stopped
     environment:
       MTX_WEBRTCADDITIONALHOSTS: 127.0.0.1
+      TZ: UTC
     ports:
       - "127.0.0.1:8554:8554"
       - "127.0.0.1:8889:8889"
@@ -48,6 +51,22 @@ services:
       - "127.0.0.1:9998:9998"
     volumes:
       - ./infrastructure/media/mediamtx.yml:/mediamtx.yml:ro
+      - type: bind
+        source: ${IOC_MEDIA_ROOT:-./infrastructure/media}/recordings
+        target: /recordings
+
+  demo-cameras:
+    image: bluenviron/mediamtx:1.21.3-ffmpeg
+    container_name: ioc-demo-cameras
+    profiles: [demo]
+    restart: unless-stopped
+    init: true
+    depends_on:
+      - media-gateway
+    entrypoint: ["/bin/sh", "/publish-demo.sh"]
+    volumes:
+      - ./infrastructure/media/publish-demo.sh:/publish-demo.sh:ro
+      - ./infrastructure/media/demo/originals:/demo-input:ro
 
 volumes:
   ioc-database-data:

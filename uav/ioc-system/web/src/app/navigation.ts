@@ -9,4 +9,5 @@ export const adminNavigation = [
   { to: "/admin/accounts", label: "Tài khoản", permission: "accounts.manage" },
   { to: "/admin/groups", label: "Nhóm quyền", permission: "groups.manage" },
   { to: "/admin/audit", label: "Nhật ký thao tác", permission: "audit.read" },
+  { to: "/admin/media-storage", label: "Lưu trữ media", permission: "system.manage" },
 ];
