@@ -27,7 +27,9 @@ public sealed class BuildingDataSynchronizer(IDbContextFactory<IocDbContext> con
                 ct.ThrowIfCancellationRequested();
                 await using var db = await contexts.CreateDbContextAsync(ct);
                 var tile = await db.BuildingDatasetTiles.FindAsync([id], ct);
-                if (!force && tile?.AttemptedAt > DateTimeOffset.UtcNow.AddHours(-24)) { skipped++; continue; }
+                if (!force && tile?.AttemptedAt > DateTimeOffset.UtcNow.AddMinutes(-60)) {
+                     skipped++; continue; 
+                }
                 if (tile is null) { tile = new() { Id = id, Bounds = bounds.Polygon }; db.BuildingDatasetTiles.Add(tile); }
                 tile.AttemptedAt = DateTimeOffset.UtcNow;
                 await db.SaveChangesAsync(ct);
