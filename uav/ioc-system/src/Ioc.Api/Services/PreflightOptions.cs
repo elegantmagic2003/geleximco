@@ -14,6 +14,7 @@ public sealed class PreflightOptions
     public double MinimumTerrainClearanceMeters { get; init; } = 30;
     public double TerrainSampleSpacingMeters { get; init; } = 50;
     public int MaximumTerrainSamples { get; init; } = 2000;
+    public int MaximumReturnHomeSamples { get; init; } = 4000;
     public double ReturnToHomeAltitudeMeters { get; init; } = 60;
     public double MaximumReturnHomeAltitudeMeters { get; init; } = 500;
     public double MaximumReturnHomeDetourMeters { get; init; } = 300;

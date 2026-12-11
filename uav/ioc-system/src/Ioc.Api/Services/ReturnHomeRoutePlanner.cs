@@ -31,7 +31,8 @@ public sealed class ReturnHomeRoutePlanner(
             throw new InvalidOperationException("RTH coordinates or Home Dock height are invalid. UAV remains holding.");
         var initialHeight = telemetry.AltitudeMeters;
         var minimumHeight = Math.Max(telemetry.AltitudeMeters, _options.ReturnToHomeAltitudeMeters);
-        if (!AltitudeDatum.IsValid(_options.MaximumReturnHomeAltitudeMeters) || _options.ObstacleSampleSpacingMeters <= 0)
+        if (!AltitudeDatum.IsValid(_options.MaximumReturnHomeAltitudeMeters) ||
+            _options.ObstacleSampleSpacingMeters <= 0 || _options.MaximumReturnHomeSamples < 2)
             throw new InvalidOperationException("RTH planning limits are invalid. UAV remains holding.");
 
         foreach (var nodes in CandidatePaths(start, end))
@@ -74,7 +75,7 @@ public sealed class ReturnHomeRoutePlanner(
             var start = nodes[index - 1];
             var end = nodes[index];
             var steps = Math.Max(1, (int)Math.Ceiling(Distance(start, end) / spacing));
-            if (steps > _options.MaximumTerrainSamples - result.Count) return null;
+            if (steps > _options.MaximumReturnHomeSamples - result.Count) return null;
             for (var step = 1; step <= steps; step++)
             {
                 var fraction = step / (double)steps;

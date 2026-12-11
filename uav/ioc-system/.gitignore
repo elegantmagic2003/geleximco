@@ -8,5 +8,6 @@ web/dist/
 *.user
 *.suo
 **/logs/
+ai-service/outputs/
 infrastructure/media/recordings/
 infrastructure/media/demo/
