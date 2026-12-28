@@ -1,0 +1,86 @@
+track_id,class_name,review_notes
+1,car,
+2,car,
+3,car,
+4,car,
+5,car,
+6,car,
+7,car,
+8,motorcycle,
+9,motorcycle,
+10,truck,covered cargo truck
+11,car,
+12,motorcycle,
+13,uncertain,overlapping vehicles inside one ground-truth box
+14,uncertain,several motorcycles overlap in the box
+15,car,van treated as car for this label set
+16,motorcycle,
+17,motorcycle,
+18,truck,
+19,car,
+20,motorcycle,
+21,truck,small cargo truck
+22,car,van treated as car for this label set
+23,uncertain,overlapping motorcycles
+24,motorcycle,
+25,motorcycle,box contains a tightly grouped motorcycle and rider
+26,motorcycle,
+27,motorcycle,
+28,motorcycle,
+29,motorcycle,
+30,car,
+31,motorcycle,
+32,uncertain,overlapping motorcycles
+33,motorcycle,
+34,bus,
+35,uncertain,too small and blurred to identify confidently
+36,uncertain,overlapping vehicles in a blurred region
+37,motorcycle,
+38,motorcycle,
+39,motorcycle,
+40,car,taxi
+41,motorcycle,
+42,car,
+43,car,
+44,uncertain,overlapping motorcycles
+45,motorcycle,
+46,motorcycle,
+47,motorcycle,
+48,car,
+49,uncertain,overlapping motorcycles
+50,motorcycle,
+51,motorcycle,
+52,truck,covered cargo truck
+53,motorcycle,
+54,motorcycle,
+55,motorcycle,
+56,car,
+57,truck,pickup with open cargo bed
+58,car,pickup treated as car for this label set
+59,motorcycle,
+60,car,
+61,car,
+62,car,
+63,truck,cargo truck
+64,motorcycle,
+65,uncertain,small partially occluded object
+66,car,
+67,truck,delivery truck
+68,uncertain,two overlapping cars in one box
+69,motorcycle,
+70,motorcycle,
+71,truck,small cargo truck
+72,car,
+73,car,
+74,car,
+75,car,SUV
+76,uncertain,overlapping motorcycles
+77,motorcycle,
+78,motorcycle,
+79,motorcycle,
+80,motorcycle,
+81,motorcycle,
+82,motorcycle,
+83,motorcycle,
+84,motorcycle,
+85,motorcycle,

@@ -77,6 +77,7 @@ def process_sample_video(
     display: bool = True,
     show_ground_truth: bool = True,
     device: str = "auto",
+    model_weights_path: Path | None = None,
 ) -> dict[str, Any]:
     video_path = video_path.resolve()
     output_dir = output_dir.resolve()
@@ -114,7 +115,11 @@ def process_sample_video(
         capture.release()
         raise RuntimeError(f"Could not create output video: {output_video_path}")
 
-    detector = TorchvisionTrafficDetector(device=device, image_size=image_size)
+    detector = TorchvisionTrafficDetector(
+        device=device,
+        image_size=image_size,
+        weights_path=model_weights_path,
+    )
     tracker = TrafficByteTracker(
         frame_rate=fps,
         activation_threshold=track_activation_threshold,
@@ -167,6 +172,15 @@ def process_sample_video(
                             "sessionId": output_dir.name,
                             "frameId": frame_id,
                             "timestamp": frame_timestamp.isoformat().replace("+00:00", "Z"),
+                            "rawDetections": [
+                                {
+                                    "classId": item.class_id,
+                                    "className": item.class_name,
+                                    "confidence": item.confidence,
+                                    "bbox": item.bbox,
+                                }
+                                for item in detections
+                            ],
                             "objects": tracked_objects,
                         },
                         separators=(",", ":"),
@@ -204,7 +218,7 @@ def process_sample_video(
     summary: dict[str, Any] = {
         "inputVideo": str(video_path),
         "groundTruth": str(ground_truth_path) if ground_truth_path else None,
-        "model": "torchvision/fasterrcnn_mobilenet_v3_large_fpn:COCO_V1",
+        "model": detector.model_name,
         "tracker": "ByteTrack",
         "configuration": {
             "confidenceThreshold": confidence_threshold,

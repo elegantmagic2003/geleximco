@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from pathlib import Path
 
 import cv2
 import torch
@@ -21,7 +22,12 @@ class Detection:
 
 
 class TorchvisionTrafficDetector:
-    def __init__(self, device: str = "auto", image_size: int = 640) -> None:
+    def __init__(
+        self,
+        device: str = "auto",
+        image_size: int = 640,
+        weights_path: Path | None = None,
+    ) -> None:
         if device == "auto":
             device = "cuda" if torch.cuda.is_available() else "cpu"
         if device == "cuda" and not torch.cuda.is_available():
@@ -35,6 +41,13 @@ class TorchvisionTrafficDetector:
             min_size=image_size,
             max_size=image_size * 2,
         )
+        self.model_name = "torchvision/fasterrcnn_mobilenet_v3_large_fpn:COCO_V1"
+        if weights_path is not None:
+            checkpoint = torch.load(weights_path, map_location="cpu", weights_only=True)
+            self.model.load_state_dict(checkpoint["model_state_dict"])
+            self.model_name = (
+                "torchvision/fasterrcnn_mobilenet_v3_large_fpn:COCO_V1+UAV-finetune"
+            )
         self.model.to(self.device).eval()
 
     def detect(self, frame_bgr, confidence_threshold: float = 0.15) -> list[Detection]:

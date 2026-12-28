@@ -28,6 +28,11 @@ def main() -> None:
     parser.add_argument("--iou-threshold", type=float, default=0.5)
     parser.add_argument("--max-frames", type=int)
     parser.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto")
+    parser.add_argument(
+        "--weights",
+        type=Path,
+        help="Optional fine-tuned TorchVision checkpoint produced by tools/train_uav_detector.py.",
+    )
     parser.add_argument("--no-display", action="store_true")
     parser.add_argument("--hide-ground-truth", action="store_true")
     args = parser.parse_args()
@@ -47,6 +52,7 @@ def main() -> None:
         display=not args.no_display,
         show_ground_truth=not args.hide_ground_truth,
         device=args.device,
+        model_weights_path=args.weights,
     )
     console_summary = {key: value for key, value in summary.items() if key != "tracks"}
     print(json.dumps(console_summary, indent=2))
